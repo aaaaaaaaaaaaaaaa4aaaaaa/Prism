@@ -44,8 +44,8 @@ var _results: Array = []
 var _cards := {}             # set_id -> {button, bar, label}
 var _dl_queue: Array = []    # set ids waiting
 var _dl_set := {}            # current download set dict
-var _dl_url_i := 0
-var _dl_mirror_i := 0
+var _dl_order: Array = []   # [mirror_index, url_index]; the last pair that worked moves to the front
+var _dl_try := 0
 
 
 func _ready() -> void:
@@ -348,26 +348,26 @@ func _next_download() -> void:
 		return
 	var id: int = _dl_queue.pop_front()
 	_dl_set = _cards[id]["set"] if _cards.has(id) else {"id": id, "title": str(id), "artist": ""}
-	_dl_mirror_i = _mirror_i if _mirror_i < MIRRORS.size() else 0
-	_dl_url_i = 0
+	if _dl_order.is_empty():
+		for mi in MIRRORS.size():
+			for ui in (MIRRORS[mi]["dl"] as Array).size():
+				_dl_order.append([mi, ui])
+	_dl_try = 0
 	_set_card_state(id, "downloading")
 	_request_download()
 
 
 func _request_download() -> void:
 	var id: int = _dl_set["id"]
-	while _dl_mirror_i < MIRRORS.size():
-		var urls: Array = MIRRORS[_dl_mirror_i]["dl"]
-		if _dl_url_i < urls.size():
-			var url: String = (urls[_dl_url_i] as Callable).call(id)
-			_http_dl.download_file = "%s/%d.osz" % [CACHE, id]
-			_status.text = "Downloading \"%s\" from %s..." % [_dl_set.get("title", id), MIRRORS[_dl_mirror_i]["name"]]
-			if _http_dl.request(url, PackedStringArray(UA)) == OK:
-				return
-			_dl_url_i += 1
-		else:
-			_dl_mirror_i += 1
-			_dl_url_i = 0
+	while _dl_try < _dl_order.size():
+		var pair: Array = _dl_order[_dl_try]
+		var m: Dictionary = MIRRORS[pair[0]]
+		var url: String = ((m["dl"] as Array)[pair[1]] as Callable).call(id)
+		_http_dl.download_file = "%s/%d.osz" % [CACHE, id]
+		_status.text = "Downloading \"%s\" from %s..." % [_dl_set.get("title", id), m["name"]]
+		if _http_dl.request(url, PackedStringArray(UA)) == OK:
+			return
+		_dl_try += 1
 	_fail_download("every mirror refused the download")
 
 
@@ -393,9 +393,13 @@ func _on_download_done(result: int, code: int, _headers: PackedStringArray, _bod
 			f.close()
 	if not ok:
 		DirAccess.remove_absolute(path)
-		_dl_url_i += 1
+		_dl_try += 1
 		_request_download()
 		return
+	if _dl_try > 0:  # remember the mirror that worked
+		var good: Array = _dl_order[_dl_try]
+		_dl_order.remove_at(_dl_try)
+		_dl_order.push_front(good)
 	_install(path)
 
 

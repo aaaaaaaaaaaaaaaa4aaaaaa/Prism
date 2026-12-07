@@ -164,27 +164,36 @@ MIRRORS = [
 ]
 
 
+_DL_ORDER: list = []   # (mirror, url_fn) pairs; the last one that worked moves to the front
+
+
 def download_osz(set_id: int, mirrors: list[Mirror]) -> bytes | None:
-    for m in mirrors:
-        for fn in m.download_fns:
-            url = fn(set_id)
-            try:
-                with requests.get(url, headers=UA, timeout=60, stream=True, allow_redirects=True) as r:
-                    if r.status_code != 200:
-                        log(f"    {m.name} download HTTP {r.status_code}")
-                        continue
-                    buf = io.BytesIO()
-                    for chunk in r.iter_content(128 * 1024):
-                        buf.write(chunk)
-                        if buf.tell() > MAX_OSZ:
-                            raise ValueError("archive too large")
-                data = buf.getvalue()
-                if not data.startswith(b"PK"):
-                    log(f"    {m.name} returned a non-zip body ({data[:60]!r})")
+    if not _DL_ORDER:
+        _DL_ORDER.extend((m, fn) for m in mirrors for fn in m.download_fns)
+    for pair in list(_DL_ORDER):
+        m, fn = pair
+        try:
+            with requests.get(fn(set_id), headers=UA, timeout=60, stream=True, allow_redirects=True) as r:
+                if r.status_code != 200:
+                    log(f"    {m.name} download HTTP {r.status_code}")
                     continue
-                return data
-            except Exception as exc:  # network errors, size cap
-                log(f"    {m.name} download failed: {exc}")
+                buf = io.BytesIO()
+                for chunk in r.iter_content(128 * 1024):
+                    buf.write(chunk)
+                    if buf.tell() > MAX_OSZ:
+                        raise ValueError("archive too large")
+            data = buf.getvalue()
+        except Exception as exc:  # network errors, size cap
+            log(f"    {m.name} download failed: {exc}")
+            continue
+        if not data.startswith(b"PK"):
+            log(f"    {m.name} returned a non-zip body ({data[:60]!r})")
+            continue
+        if _DL_ORDER[0] is not pair:
+            _DL_ORDER.remove(pair)
+            _DL_ORDER.insert(0, pair)
+            log(f"    downloads now try {m.name} first")
+        return data
     return None
 
 
