@@ -21,6 +21,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from generate_maps import assign_positions, build_map  # noqa: E402
+from osu_format import thin_times  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "game" / "beatmaps" / "starter_track"
@@ -264,6 +265,7 @@ def main() -> None:
             w.setframerate(SR)
             w.writeframes(pcm.tobytes())
         subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(wav_path),
+                        "-af", "loudnorm=I=-14:TP=-1.5:LRA=11", "-ar", "44100",
                         "-c:a", "libvorbis", "-b:a", "96k", str(OUT / "audio.ogg")], check=True)
 
     # Dedupe & sort events, then lay out positions with the shared pattern engine.
@@ -275,10 +277,25 @@ def main() -> None:
     ev = sorted(seen.values())
     times = [e[0] for e in ev]
     positions = assign_positions(times, [e[1] for e in ev], [e[2] for e in ev], BPM, seed=2026)
+    meta = dict(source="Bundled", creator="Prism", set_key="starter_track")
     data = build_map("Prism Drive", "Prism Synth Unit", BPM, times, positions,
-                     TOTAL, preview_s=t0(12), approach_ms=750, source="synthesized")
+                     TOTAL, preview_s=t0(12), approach_ms=750, version="Normal", **meta)
     (OUT / "map.json").write_text(json.dumps(data, indent=2))
     print(f"starter_track: {len(times)} notes, {data['difficulty']} stars, {TOTAL:.1f}s")
+
+    # Easy: quarter notes only, slower approach, same audio.
+    easy_t = thin_times(times, BEAT * 0.99, 3, start=0.5)
+    keep = {round(t, 4) for t in easy_t}
+    easy_rows = [e[1] for e in ev if round(e[0], 4) in keep]
+    easy_en = [e[2] * 0.5 for e in ev if round(e[0], 4) in keep]
+    easy_pos = assign_positions(easy_t, easy_rows, easy_en, BPM, seed=7)
+    easy = build_map("Prism Drive", "Prism Synth Unit", BPM, easy_t, easy_pos, TOTAL,
+                     preview_s=t0(12), approach_ms=900, version="Easy", **meta)
+    easy["audio"] = "../starter_track/audio.ogg"
+    easy_dir = OUT.parent / "starter_track_easy"
+    easy_dir.mkdir(parents=True, exist_ok=True)
+    (easy_dir / "map.json").write_text(json.dumps(easy, indent=2))
+    print(f"starter_track_easy: {len(easy_t)} notes, {easy['difficulty']} stars")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,278 @@
+## Headless test suite for Prism's managers and converters.
+## Run:  godot --headless --path game -s res://tests/run_tests.gd
+## Exits with code 1 if any check fails (CI runs it before exporting the APK).
+extends SceneTree
+
+const Rank = preload("res://scripts/RankCalculator.gd")
+const ProfileScript = preload("res://scripts/ProfileManager.gd")
+const SettingsScript = preload("res://scripts/SettingsManager.gd")
+const OsuParser = preload("res://scripts/osu_parser.gd")
+const MapBuilder = preload("res://scripts/map_builder.gd")
+
+var passed := 0
+var failed := 0
+var _group := ""
+
+
+func check(cond: bool, what: String) -> void:
+	if cond:
+		passed += 1
+	else:
+		failed += 1
+		printerr("  FAIL [%s] %s" % [_group, what])
+
+
+func group(name: String) -> void:
+	_group = name
+	print("- ", name)
+
+
+func _initialize() -> void:
+	test_rank()
+	test_pp()
+	test_profiles()
+	test_settings()
+	test_osu()
+	test_install()
+	print("\nPrism tests: %d passed, %d failed" % [passed, failed])
+	quit(1 if failed > 0 else 0)
+
+
+# ------------------------------------------------------------------ tiers
+
+func test_rank() -> void:
+	group("rank tiers")
+	check(Rank.tier_info(0.0)["name"] == "Unranked", "0 pp is Unranked")
+	for i in Rank.TIERS.size():
+		var t: Dictionary = Rank.TIERS[i]
+		var lo := float(t["min"])
+		check(Rank.tier_index(lo) == i, "%s starts exactly at %.0f pp" % [t["name"], lo])
+		if i > 0:
+			check(Rank.tier_index(lo - 0.01) == i - 1, "just below %s is the previous tier" % t["name"])
+	var mid := Rank.tier_info(175.0)   # Silver 100 -> Gold 250
+	check(mid["name"] == "Silver" and mid["next_name"] == "Gold", "175 pp: Silver, next Gold")
+	check(is_equal_approx(float(mid["progress"]), 0.5), "175 pp is 50% of the way to Gold")
+	check(is_equal_approx(float(mid["to_next"]), 75.0), "175 pp needs 75 more")
+	var top := Rank.tier_info(99999.0)
+	check(top["name"] == "Prism" and top["next_name"] == "" and float(top["progress"]) == 1.0, "top tier caps progress")
+	for g in [[1.0, 0, "SS"], [0.999, 1, "S"], [0.96, 0, "S"], [0.92, 0, "A"], [0.85, 0, "B"], [0.5, 0, "C"]]:
+		check(Rank.grade_for(g[0], g[1]) == g[2], "grade %.3f/%d misses -> %s" % [g[0], g[1], g[2]])
+	check(Rank.grade_for(1.0, 0, true) == "F", "failed run is F")
+
+
+# ------------------------------------------------------------------ pp
+
+func test_pp() -> void:
+	group("performance points")
+	var ss5 := Rank.play_pp(5.0, 1.0, 300, 300, "SS")
+	var s5 := Rank.play_pp(5.0, 0.97, 300, 300, "S")
+	var a5 := Rank.play_pp(5.0, 0.91, 300, 300, "A")
+	var ss7 := Rank.play_pp(7.0, 1.0, 300, 300, "SS")
+	check(ss5 > s5 and s5 > a5, "higher accuracy pays more (%.1f > %.1f > %.1f)" % [ss5, s5, a5])
+	check(s5 / ss5 < 0.8, "accuracy is rewarded steeply (97%% = %.0f%% of SS)" % (s5 / ss5 * 100.0))
+	check(ss7 > ss5 * 1.5, "harder maps pay much more")
+	check(Rank.play_pp(5.0, 1.0, 150, 300, "SS") < ss5, "broken combo pays less")
+	check(Rank.play_pp(5.0, 1.0, 300, 300, "SS", 1.0, true) < ss5, "No Fail pays less")
+	check(Rank.play_pp(5.0, 1.0, 300, 300, "SS", 1.25) > ss5, "speed-up pays more")
+	check(Rank.play_pp(5.0, 1.0, 300, 300, "SS", 1.0, false, true) == 0.0, "failed run pays 0")
+	check(Rank.play_pp(0.0, 1.0, 10, 10, "SS") == 0.0, "zero stars pays 0")
+	check(ss5 > 80.0 and ss5 < 200.0, "5-star SS lands in a sensible range (%.1f)" % ss5)
+	var total := Rank.total_pp([100.0, 100.0], 0)
+	check(is_equal_approx(total, 195.0), "second best play weighted 95%% (got %.2f)" % total)
+	check(Rank.total_pp([50.0, 100.0], 0) == Rank.total_pp([100.0, 50.0], 0), "total is order independent")
+	var bonus := Rank.total_pp([], 1000)
+	check(bonus > 0.0 and bonus <= Rank.MAX_PLAYCOUNT_BONUS, "play-count bonus is small and capped (%.1f)" % bonus)
+
+
+# ------------------------------------------------------------------ profiles
+
+func _run(map_id: String, acc: float, misses: int, ranked: bool = true, failed_run: bool = false) -> Dictionary:
+	return {"map_id": map_id, "title": "T " + map_id, "version": "Hard", "stars": 5.0, "accuracy": acc,
+		"score": int(acc * 1000000), "max_combo": 300 - misses * 10, "total_notes": 300,
+		"hits": 300 - misses, "misses": misses, "ranked": ranked, "failed": failed_run}
+
+
+func test_profiles() -> void:
+	group("profiles + persistence")
+	var path := "user://test_profiles.json"
+	for f in [path, path + ".bak", path + ".tmp"]:
+		DirAccess.remove_absolute(f)
+	var pm = ProfileScript.new()
+	pm.path = path
+	pm.load_data()
+	check(pm.profiles().size() == 1, "a default profile is created")
+	var first: Dictionary = pm.active()
+	var second: Dictionary = pm.create_profile("  Speedcore Fan With A Very Long Name  ", "#FF2A85")
+	check(second["name"].length() <= 20, "names are trimmed to 20 chars")
+	check(pm.profiles().size() == 2, "profile created")
+	check(pm.switch_to(second["id"]) and pm.active()["id"] == second["id"], "switch active profile")
+	check(not pm.delete_profile(second["id"]), "cannot delete the active profile")
+	check(pm.rename(second["id"], "Neo"), "rename")
+	check(pm.active()["name"] == "Neo", "rename persisted in memory")
+
+	var s1: Dictionary = pm.record_run(_run("map_a", 0.97, 2))
+	check(s1["pp"] > 0.0 and s1["ranked"], "ranked run earns PP")
+	check(is_equal_approx(float(pm.active()["total_pp"]), float(s1["new_total"])), "total_pp updated")
+	var s2: Dictionary = pm.record_run(_run("map_a", 0.90, 6))
+	check(not s2["pp_improved"], "worse run does not replace best PP")
+	var s3: Dictionary = pm.record_run(_run("map_b", 1.0, 0, false))
+	check(s3["pp"] > 0.0 and is_equal_approx(float(s3["new_total"]), float(s2["new_total"])), "casual run does not change total PP")
+	pm.record_run(_run("map_c", 0.99, 0, true, true))
+	check(float(pm.best_for("map_c").get("best_pp", 0.0)) == 0.0, "failed run gives no best PP")
+	check(pm.active()["play_count"] == 4 and pm.active()["history"].size() == 4, "play count + history")
+	check(pm.active()["history"][0]["map_id"] == "map_c", "history is newest first")
+	check(pm.leaderboard("map_a").size() == 2, "local leaderboard lists both runs")
+	check(pm.toggle_favorite("set_x") and pm.is_favorite("set_x"), "favourite toggled on")
+	for i in 30:
+		pm.record_run(_run("map_%d" % i, 0.95, 1))
+	check(pm.active()["history"].size() == 25, "history keeps the last 25 runs")
+
+	var pm2 = ProfileScript.new()
+	pm2.path = path
+	pm2.load_data()
+	check(pm2.profiles().size() == 2, "profiles survive reload")
+	check(pm2.active()["name"] == "Neo", "active profile survives reload")
+	check(is_equal_approx(float(pm2.active()["total_pp"]), float(pm.active()["total_pp"])), "total PP survives reload")
+	check(pm2.is_favorite("set_x"), "favourites survive reload")
+	check(pm2.switch_to(first["id"]) and pm2.delete_profile(second["id"]), "delete a non-active profile")
+	check(pm2.profiles().size() == 1, "profile deleted")
+	pm2.reset_scores(first["id"])
+	check(float(pm2.active()["total_pp"]) == 0.0 and pm2.active()["scores"].is_empty(), "reset scores")
+	# Corrupt main file: the .bak copy must be used.
+	var f := FileAccess.open(path, FileAccess.WRITE)
+	f.store_string("{not json")
+	f.close()
+	var pm3 = ProfileScript.new()
+	pm3.path = path
+	pm3.load_data()
+	check(pm3.profiles().size() >= 1, "corrupt file falls back to backup")
+	for o in [pm, pm2, pm3]:
+		o.free()
+	for fp in [path, path + ".bak", path + ".tmp"]:
+		DirAccess.remove_absolute(fp)
+
+
+# ------------------------------------------------------------------ settings
+
+func test_settings() -> void:
+	group("settings")
+	var path := "user://test_settings.cfg"
+	DirAccess.remove_absolute(path)
+	var s = SettingsScript.new()
+	s.path = path
+	s.load_settings()
+	check(s.get_value("controls/sensitivity") == 1.4, "defaults loaded")
+	s.set_value("controls/sensitivity", 2.25)
+	s.set_value("audio/offset_ms", "37")
+	s.set_value("display/fov_kick", 0)
+	s.set_value("display/target_fps", 1)
+	check(typeof(s.get_value("audio/offset_ms")) == TYPE_INT and s.get_value("audio/offset_ms") == 37, "values are coerced to the default's type")
+	check(Engine.max_fps == 90, "target FPS applied live")
+	var s2 = SettingsScript.new()
+	s2.path = path
+	s2.load_settings()
+	check(is_equal_approx(s2.get_value("controls/sensitivity"), 2.25), "sensitivity persisted")
+	check(s2.get_value("display/fov_kick") == false, "toggle persisted")
+	check(s2.effective_approach_ms(900) == 900, "map approach used by default")
+	s2.set_value("controls/use_map_approach", false)
+	check(s2.effective_approach_ms(900) == int(s2.get_value("controls/approach_ms")), "manual approach time")
+	s2.reset_all()
+	check(s2.get_value("controls/sensitivity") == 1.4, "reset to defaults")
+	check(SettingsScript.format_value({"fmt": "ms_signed"}, 12) == "+12 ms", "value formatting")
+	Engine.max_fps = 0
+	s.free()
+	s2.free()
+	DirAccess.remove_absolute(path)
+
+
+# ------------------------------------------------------------------ osu conversion
+
+func _sample_osu(version: String, objects: int, step_ms: float) -> String:
+	var lines := ["osu file format v14", "", "[General]", "AudioFilename: audio.mp3", "PreviewTime: 5000", "Mode: 0", "",
+		"[Metadata]", "Title:Test Song", "Artist:Test Artist", "Creator:Mapper", "Version:%s" % version, "BeatmapSetID:42", "",
+		"[Difficulty]", "OverallDifficulty:8", "", "[TimingPoints]", "1000,333.333333333333,4,2,0,60,1,0",
+		"30000,-50,4,2,0,60,0,0", "", "[HitObjects]"]
+	for i in objects:
+		lines.append("%d,%d,%d,1,0,0:0:0:0:" % [64 + (i * 97) % 384, 32 + (i * 53) % 320, int(1000 + i * step_ms)])
+	return "\n".join(lines)
+
+
+func test_osu() -> void:
+	group("osu! parsing + 3x3 conversion")
+	var osu := OsuParser.parse(_sample_osu("Insane", 400, 83.333))
+	check(osu["title"] == "Test Song" and osu["artist"] == "Test Artist" and osu["version"] == "Insane", "metadata")
+	check(osu["objects"].size() == 400, "hit objects")
+	var bpm_off: Array = OsuParser.main_bpm(osu)
+	check(is_equal_approx(bpm_off[0], 180.0) and bpm_off[1] == 1000.0, "BPM %.2f + offset from red timing point" % bpm_off[0])
+	var maps := MapBuilder.maps_from_osu(osu, 40.0, "test", "test_set")
+	check(maps.size() == 2, "Normal + Hard generated")
+	if maps.size() == 2:
+		var normal: Dictionary = maps[0]
+		var hard: Dictionary = maps[1]
+		check(normal["version"] == "Normal" and hard["version"] == "Hard", "difficulty names")
+		check(hard["notes"].size() > normal["notes"].size(), "Hard has more notes than Normal")
+		check(float(hard["difficulty"]) >= float(normal["difficulty"]), "Hard rates at least as high")
+		for m in maps:
+			var ok_grid := true
+			var ok_gap := true
+			var ok_tele := true
+			var notes: Array = m["notes"]
+			for i in notes.size():
+				var n: Dictionary = notes[i]
+				if n["x"] < 0 or n["x"] > 2 or n["y"] < 0 or n["y"] > 2:
+					ok_grid = false
+				if i > 0:
+					var gap: float = (n["time_ms"] - notes[i - 1]["time_ms"]) / 1000.0
+					if gap < 0.105:
+						ok_gap = false
+					var cheb := maxi(absi(n["x"] - notes[i - 1]["x"]), absi(n["y"] - notes[i - 1]["y"]))
+					if gap < 0.2 and cheb > 1:
+						ok_tele = false
+			check(ok_grid, "%s: every note inside the 3x3 grid" % m["version"])
+			check(ok_gap, "%s: dense streams thinned" % m["version"])
+			check(ok_tele, "%s: no teleports between rapid notes" % m["version"])
+			check(float(m["difficulty"]) >= 1.0 and float(m["difficulty"]) <= 10.0, "%s: stars in 1..10" % m["version"])
+	# .osz archive: the hardest difficulty + its audio are picked.
+	var zpath := "user://test.osz"
+	var zp := ZIPPacker.new()
+	zp.open(zpath)
+	zp.start_file("easy.osu")
+	zp.write_file(_sample_osu("Easy", 60, 666.0).to_utf8_buffer())
+	zp.close_file()
+	zp.start_file("insane.osu")
+	zp.write_file(_sample_osu("Insane", 400, 83.333).to_utf8_buffer())
+	zp.close_file()
+	zp.start_file("audio.mp3")
+	zp.write_file(PackedByteArray([1, 2, 3, 4, 5]))
+	zp.close_file()
+	zp.start_file("bg.jpg")
+	zp.write_file(PackedByteArray([9, 9]))
+	zp.close_file()
+	zp.close()
+	var got := OsuParser.read_osz(zpath)
+	check(not got.has("error"), "osz opened")
+	if not got.has("error"):
+		check(got["osu"]["version"] == "Insane", "hardest difficulty chosen")
+		check(got["audio_name"] == "audio.mp3" and got["audio_bytes"].size() == 5, "audio extracted")
+	DirAccess.remove_absolute(zpath)
+	check(MapBuilder.slugify("Camellia - ΩΩ Ghost!!") == "camellia_ghost", "slugify (%s)" % MapBuilder.slugify("Camellia - ΩΩ Ghost!!"))
+
+
+func test_install() -> void:
+	group("install into user://beatmaps")
+	var lib = root.get_node_or_null("SongLibrary")
+	if lib == null:
+		check(false, "SongLibrary autoload present")
+		return
+	var osu := OsuParser.parse(_sample_osu("Insane", 300, 120.0))
+	osu["title"] = "Prism Test Install"
+	var ids: Array = lib.install_osu(osu, PackedByteArray([0, 1, 2]), "mp3", "test")
+	check(ids.size() == 2, "two maps written (%s)" % str(ids))
+	lib.scan()
+	var key := MapBuilder.slugify("Test Artist_Prism Test Install")
+	var diffs: Array = lib.difficulties_of(key)
+	check(diffs.size() == 2, "both difficulties discovered by the library")
+	if diffs.size() == 2:
+		check(diffs[0]["audio_path"] == diffs[1]["audio_path"], "difficulties share one audio file")
+	lib.delete_user_set(key)
+	check(lib.difficulties_of(key).is_empty(), "set removed again")

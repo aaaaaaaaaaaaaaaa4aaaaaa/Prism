@@ -18,17 +18,47 @@ beatmaps, Godot import and a signed Android APK. You do not need a PC.
 
 You can also download the APK from the **Prism-apk** artifact on any workflow run.
 
-## Build a custom Nightcore song pack from the GitHub app
+## Get more songs
 
-**Actions → Build Prism APK → Run workflow**, then set:
+**On your phone:** open **Online Hub** in the app. Search, or tap a chip
+(Nightcore, Camellia, Breakcore, Speedcore, Anime), then tap **DOWNLOAD**. Prism
+fetches the `.osz` from a public osu! mirror, keeps only the audio and the
+hardest difficulty's timing, and converts it on the phone into Normal and Hard
+3x3 maps in `user://beatmaps/`. You don't need to rebuild the APK.
 
-| Input        | Default     | Meaning                                         |
-|--------------|-------------|-------------------------------------------------|
-| `song_query` | `nightcore` | GitHub repository search used to find mp3/ogg   |
-| `song_limit` | `12`        | Maximum number of songs to download             |
+**In the APK build:** go to **Actions → Build Prism APK → Run workflow**:
+
+| Input        | Default     | Meaning                                              |
+|--------------|-------------|------------------------------------------------------|
+| `song_query` | `nightcore` | Comma-separated tags, e.g. `nightcore,camellia,breakcore` |
+| `song_limit` | `15`        | Maximum number of songs to download                  |
+| `min_bpm`    | `140`       | Skip slower songs                                    |
+
+The pipeline searches the osu! mirrors NeriNyan, Nekoha, catboy.best and
+osu.direct, in that order. If they fail, it falls back to openly licensed audio
+from the Internet Archive. Note timing comes from the human-mapped `.osu`
+`[HitObjects]`, thinned to each difficulty's density. BPM comes from
+`[TimingPoints]`. Every track is normalized to -14 LUFS. Downloaded songs are
+cached between CI runs, so the same set is never downloaded twice.
 
 Every push to `main` also builds and publishes. Pull requests build the APK as an
 artifact but do not publish a release.
+
+## Profiles, PP and ranks
+
+* Create several local profiles, each with a name and a badge color.
+  Profiles & Rank shows career stats, top plays and the last 25 runs.
+* Each ranked run earns **PP** based on the map's stars, accuracy (steeply
+  rewarded near 100%), combo, and length. Speed mods add PP and No Fail
+  costs 10%. A failed run earns nothing.
+* **Total PP** counts your best play on each map. The top play counts 100%,
+  the next 95%, then 90.25%, and so on, plus a small play-count bonus.
+* Tiers: Unranked 0 · Bronze 25 · Silver 100 · Gold 250 · Platinum 500 ·
+  Emerald 900 · Diamond 1500 · Master 2400 · Prism 3600.
+* Switch a run to **CASUAL** in Song Select to practice without changing
+  your ranked PP.
+* Data lives in `user://profiles.json`, with an automatic `.bak` copy.
+  Settings live in `user://settings.cfg`.
 
 ## How to play
 
@@ -39,8 +69,16 @@ artifact but do not publish a release.
   50 ms score PERFECT, within 90 ms GREAT, and the rest OK. A note missed by more than
   130 ms is a MISS.
 * Grades: **SS** (100%, no misses), **S** ≥ 95%, **A** ≥ 90%, **B** ≥ 80%, **C**.
-* **Settings** has the audio offset (−200 to +200 ms) with a tap calibrator, sensitivity
-  (0.5x–3.0x), approach time and control mode.
+* **Settings** is a slide-out drawer with search. It has four sections:
+  * **Audio & Sync:** volumes, hit sound, offset and the tap calibrator.
+  * **Controls & Feel:** control mode, sensitivity, approach time, hit
+    window and haptics.
+  * **Display & Visuals:** FPS (60, 90, 120 or uncapped), glow, FOV kick,
+    trail and the hit-error bar.
+  * **Profile & Data:** profile tools and resets.
+* **Visuals** stacks background layers (Tunnel, Chevron, Rays, Nebula, or an
+  imported image with an R/G/B/opacity tint). A live autoplay preview shows
+  the result.
 
 ## Repository layout
 
@@ -49,11 +87,13 @@ artifact but do not publish a release.
 game/                             Godot 4.3 project (Mobile renderer, landscape, immersive)
   project.godot, export_presets.cfg
   beatmaps/starter_track/         synthesized "Prism Drive" track + map (always bundled)
-  scenes/  scripts/  shaders/  icons/
+  scenes/  scripts/  shaders/  icons/  data/
+  tests/run_tests.gd              headless test suite (CI runs it before exporting)
 tools/
   requirements.txt
-  fetch_songs.py                  GitHub REST search → mp3/ogg downloads + manifest.json
-  generate_maps.py                librosa BPM/onset analysis → 3x3 map.json + 96k audio.ogg
+  fetch_songs.py                  osu! mirrors (+ archive.org fallback) → audio + .osu + manifest
+  osu_format.py                   .osu / .osz reader shared by the tools
+  generate_maps.py                .osu timing or librosa onsets → Normal/Hard map.json + -14 LUFS ogg
   make_starter_track.py           re-synthesizes the offline starter track
   make_icon.py                    re-renders the launcher icons
 ```
@@ -81,14 +121,15 @@ loads every folder that holds a `map.json` and an `.ogg` or `.mp3` file, from bo
 
 ```bash
 pip install -r tools/requirements.txt          # also needs ffmpeg on PATH
-GITHUB_TOKEN=... python tools/fetch_songs.py --query "nightcore" --limit 5
-python tools/fetch_songs.py --repo owner/repo --limit 5
+python tools/fetch_songs.py --query "nightcore,camellia" --limit 5 --min-bpm 150
+python tools/fetch_songs.py --source archive --query chiptune
 python tools/generate_maps.py --input build/downloads --output game/beatmaps
 ```
 
-Only download music you have the right to use. Many public repositories host copyrighted
-audio. Prefer repositories with permissive or Creative Commons licenses, and keep
-APKs that contain fetched songs for personal use.
+Run the Godot tests with `godot --headless --path game -s res://tests/run_tests.gd`.
+
+Most osu! beatmap audio is copyrighted. Keep APKs that contain fetched songs,
+and songs you download in the app, for your own personal use.
 
 ## Brand palette
 

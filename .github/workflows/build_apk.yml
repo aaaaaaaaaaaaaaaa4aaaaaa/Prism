@@ -8,14 +8,19 @@ on:
   workflow_dispatch:
     inputs:
       song_query:
-        description: "GitHub search query for songs (e.g. nightcore, speed up, osu)"
+        description: "Song tags, comma separated (e.g. nightcore,camellia,breakcore)"
         required: false
         default: "nightcore"
         type: string
       song_limit:
         description: "Maximum number of songs to download"
         required: false
-        default: "12"
+        default: "15"
+        type: string
+      min_bpm:
+        description: "Skip songs slower than this BPM"
+        required: false
+        default: "140"
         type: string
 
 permissions:
@@ -58,19 +63,28 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r tools/requirements.txt
 
-      - name: Fetch songs from GitHub
-        continue-on-error: true
-        timeout-minutes: 15
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          SONG_QUERY: ${{ github.event.inputs.song_query || 'nightcore' }}
-          SONG_LIMIT: ${{ github.event.inputs.song_limit || '12' }}
-        run: |
-          python tools/fetch_songs.py --query "$SONG_QUERY" --limit "$SONG_LIMIT" --out build/downloads
+      # Downloaded songs + their index persist between runs, so the same
+      # beatmap set is never downloaded twice.
+      - name: Restore song cache
+        uses: actions/cache@v4
+        with:
+          path: build/downloads
+          key: prism-songs-${{ github.run_id }}
+          restore-keys: prism-songs-
 
-      - name: Generate beatmaps
+      - name: Fetch songs (osu! mirrors, Internet Archive fallback)
         continue-on-error: true
         timeout-minutes: 20
+        env:
+          SONG_QUERY: ${{ github.event.inputs.song_query || 'nightcore' }}
+          SONG_LIMIT: ${{ github.event.inputs.song_limit || '15' }}
+          MIN_BPM: ${{ github.event.inputs.min_bpm || '140' }}
+        run: |
+          python tools/fetch_songs.py --query "$SONG_QUERY" --limit "$SONG_LIMIT" --min-bpm "$MIN_BPM" --out build/downloads
+
+      - name: Generate beatmaps (osu! timing or librosa, -14 LUFS)
+        continue-on-error: true
+        timeout-minutes: 30
         run: |
           python tools/generate_maps.py --input build/downloads --output game/beatmaps
 
@@ -79,11 +93,12 @@ jobs:
           echo "Beatmaps in the APK:"
           for d in game/beatmaps/*/; do
             if [ -f "$d/map.json" ]; then
-              python -c "import json,sys; m=json.load(open(sys.argv[1])); print(f\"  - {m['artist']} - {m['title']} ({len(m['notes'])} notes, {m['difficulty']} stars)\")" "$d/map.json"
+              python -c "import json,sys; m=json.load(open(sys.argv[1])); print(f\"  - {m['artist']} - {m['title']} [{m.get('version','')}] ({len(m['notes'])} notes, {m['difficulty']} stars)\")" "$d/map.json"
             fi
           done
           test -f game/beatmaps/starter_track/map.json
           test -f game/beatmaps/starter_track/audio.ogg
+          du -sh game/beatmaps
 
       # ------------------------------------------------------------------ toolchain
       - name: Set up Java 17
@@ -209,6 +224,9 @@ jobs:
         run: |
           timeout 900 godot --headless --path game --import 2>&1 | tee build-import.log
           test -d game/.godot/imported
+
+      - name: Run GDScript tests (PP, tiers, profiles, settings, osu! conversion)
+        run: timeout 300 godot --headless --path game -s res://tests/run_tests.gd
 
       - name: Export Android APK
         run: |

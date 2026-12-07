@@ -18,6 +18,45 @@ static func _to_wav(samples: PackedFloat32Array) -> AudioStreamWAV:
 	return wav
 
 
+## Hit sound by style index (see Settings.HIT_SOUNDS): 0 Tick, 1 Clap, 2 Soft, 3 Off.
+static func hit_sound_style(style: int) -> AudioStreamWAV:
+	match style:
+		1:
+			return clap_sound()
+		2:
+			return soft_sound()
+		3:
+			return null
+	return hit_sound()
+
+
+static func clap_sound() -> AudioStreamWAV:
+	var n := int(RATE * 0.12)
+	var s := PackedFloat32Array()
+	s.resize(n)
+	var seed_v := 987654
+	var lp := 0.0
+	for i in n:
+		var t := float(i) / RATE
+		seed_v = (seed_v * 1103515245 + 12345) & 0x7fffffff
+		var noise := (float(seed_v) / 1073741823.5) - 1.0
+		lp = lp * 0.7 + noise * 0.3
+		var hp := noise - lp
+		var env := exp(-t * 35.0) + 0.6 * exp(-pow((t - 0.01) * 400.0, 2.0)) + 0.5 * exp(-pow((t - 0.022) * 400.0, 2.0))
+		s[i] = hp * env * 0.5
+	return _to_wav(s)
+
+
+static func soft_sound() -> AudioStreamWAV:
+	var n := int(RATE * 0.09)
+	var s := PackedFloat32Array()
+	s.resize(n)
+	for i in n:
+		var t := float(i) / RATE
+		s[i] = (sin(TAU * 880.0 * t) * 0.6 + sin(TAU * 1320.0 * t) * 0.25) * exp(-t * 45.0) * 0.45
+	return _to_wav(s)
+
+
 ## Short bright "tick" used for note hits.
 static func hit_sound() -> AudioStreamWAV:
 	var n := int(RATE * 0.07)

@@ -1,0 +1,24 @@
+[
+  {
+    "id": "starter_track",
+    "set_key": "starter_track",
+    "title": "Prism Drive",
+    "artist": "Prism Synth Unit",
+    "version": "Normal",
+    "difficulty": 4.8,
+    "bpm": 140.0,
+    "notes": 254,
+    "source": "Bundled"
+  },
+  {
+    "id": "starter_track_easy",
+    "set_key": "starter_track",
+    "title": "Prism Drive",
+    "artist": "Prism Synth Unit",
+    "version": "Easy",
+    "difficulty": 3.6,
+    "bpm": 140.0,
+    "notes": 184,
+    "source": "Bundled"
+  }
+]
