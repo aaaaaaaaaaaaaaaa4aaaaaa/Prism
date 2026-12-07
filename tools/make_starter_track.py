@@ -280,6 +280,10 @@ def main() -> None:
     meta = dict(source="Bundled", creator="Prism", set_key="starter_track")
     data = build_map("Prism Drive", "Prism Synth Unit", BPM, times, positions,
                      TOTAL, preview_s=t0(12), approach_ms=750, version="Normal", **meta)
+    from covers import procedural_cover
+    (OUT / "cover.jpg").write_bytes(procedural_cover("prism drive starter"))
+    data["cover"] = "cover.jpg"
+    data["genre"] = "Electronic"
     (OUT / "map.json").write_text(json.dumps(data, indent=2))
     print(f"starter_track: {len(times)} notes, {data['difficulty']} stars, {TOTAL:.1f}s")
 
@@ -292,6 +296,8 @@ def main() -> None:
     easy = build_map("Prism Drive", "Prism Synth Unit", BPM, easy_t, easy_pos, TOTAL,
                      preview_s=t0(12), approach_ms=900, version="Easy", **meta)
     easy["audio"] = "../starter_track/audio.ogg"
+    easy["cover"] = "../starter_track/cover.jpg"
+    easy["genre"] = "Electronic"
     easy_dir = OUT.parent / "starter_track_easy"
     easy_dir.mkdir(parents=True, exist_ok=True)
     (easy_dir / "map.json").write_text(json.dumps(easy, indent=2))

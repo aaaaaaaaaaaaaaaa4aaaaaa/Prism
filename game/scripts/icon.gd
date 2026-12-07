@@ -124,6 +124,29 @@ func _draw() -> void:
 		"edit":
 			L.call(Vector2(5, 19), Vector2(17, 7)); L.call(Vector2(15, 5), Vector2(19, 9))
 			L.call(Vector2(5, 19), Vector2(5, 15))
+		"prism_brand":
+			# Brand mark: thin split prism, magenta left, cyan right, gold apex.
+			var pal_m := Color(1.0, 0.165, 0.522)
+			var pal_c := Color(0.0, 0.941, 1.0)
+			var pal_g := Color(1.0, 0.902, 0.0)
+			var ap: Vector2 = P.call(12, 3.5)
+			var bl: Vector2 = P.call(2.5, 20)
+			var br: Vector2 = P.call(21.5, 20)
+			var bm: Vector2 = P.call(12, 20)
+			var k := 0.22
+			draw_line(ap, ap.lerp(bl, k), pal_g, w, true)
+			draw_line(ap.lerp(bl, k), bl, pal_m, w, true)
+			draw_line(ap, ap.lerp(br, k), pal_g, w, true)
+			draw_line(ap.lerp(br, k), br, pal_c, w, true)
+			draw_line(bl, bm, pal_m, w, true)
+			draw_line(bm, br, pal_c, w, true)
+			var sp := ap.lerp(bm, 0.26)
+			draw_line(ap, sp, pal_g, w, true)
+			draw_line(sp + Vector2(-w * 0.55, 0), bm + Vector2(-w * 0.55, 0), pal_m, w * 0.9, true)
+			draw_line(sp + Vector2(w * 0.55, 0), bm + Vector2(w * 0.55, 0), pal_c, w * 0.9, true)
+		"joystick":
+			A.call(12, 12, 9, 0, TAU)
+			draw_circle(P.call(12, 12), 4.0 * s / 24.0, c)
 		"prism":
 			POLY.call([Vector2(12, 3), Vector2(21, 19), Vector2(3, 19)], false)
 			L.call(Vector2(12, 3), Vector2(14, 19))

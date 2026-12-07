@@ -8,6 +8,7 @@ const ProfileScript = preload("res://scripts/ProfileManager.gd")
 const SettingsScript = preload("res://scripts/SettingsManager.gd")
 const OsuParser = preload("res://scripts/osu_parser.gd")
 const MapBuilder = preload("res://scripts/map_builder.gd")
+const Skins = preload("res://scripts/skins.gd")
 
 var passed := 0
 var failed := 0
@@ -34,6 +35,10 @@ func _initialize() -> void:
 	test_settings()
 	test_osu()
 	test_install()
+	test_joystick()
+	test_schema()
+	test_covers()
+	test_skins()
 	print("\nPrism tests: %d passed, %d failed" % [passed, failed])
 	quit(1 if failed > 0 else 0)
 
@@ -276,3 +281,107 @@ func test_install() -> void:
 		check(diffs[0]["audio_path"] == diffs[1]["audio_path"], "difficulties share one audio file")
 	lib.delete_user_set(key)
 	check(lib.difficulties_of(key).is_empty(), "set removed again")
+
+
+# ------------------------------------------------------------------ v3 additions
+
+func test_joystick() -> void:
+	group("side joystick")
+	# Loaded at runtime: joystick.gd references the Settings autoload.
+	var Joystick = load("res://scripts/joystick.gd")
+	check(Joystick.shape(Vector2(0.05, 0.0), 0.1, 1.0) == Vector2.ZERO, "inside deadzone -> zero")
+	var full: Vector2 = Joystick.shape(Vector2(3.0, 0.0), 0.1, 1.3)
+	check(is_equal_approx(full.length(), 1.0), "full deflection clamps to 1")
+	var mid_lin: float = Joystick.shape(Vector2(0.0, 0.55), 0.1, 1.0).length()
+	var mid_curve: float = Joystick.shape(Vector2(0.0, 0.55), 0.1, 2.0).length()
+	check(mid_curve < mid_lin, "curve > 1 gives finer control near the centre")
+	var d: Vector2 = Joystick.shape(Vector2(0.6, -0.6), 0.1, 1.3)
+	check(d.normalized().is_equal_approx(Vector2(0.6, -0.6).normalized()), "direction preserved")
+
+
+func test_schema() -> void:
+	group("settings schema")
+	var ids := []
+	for sec in SettingsScript.SECTIONS:
+		ids.append(sec["id"])
+	var ok_keys := true
+	var ok_sections := true
+	for item in SettingsScript.SCHEMA:
+		if not SettingsScript.DEFAULTS.has(item["key"]):
+			ok_keys = false
+			printerr("    unknown key ", item["key"])
+		if not ids.has(item.get("section", "")):
+			ok_sections = false
+	check(ok_keys, "every schema row has a default")
+	check(ok_sections, "every schema row belongs to a section")
+	check(SettingsScript.DEFAULTS["skin/grid_style"] == 1, "minimal grid (corners) by default")
+	var s = SettingsScript.new()
+	s.path = "user://test_settings2.cfg"
+	s.load_settings()
+	check(s.color("skin/note_color").is_equal_approx(Color("#FF2A85")), "colour settings parse")
+	s.set_value("controls/mode", 2)
+	check(s.control_mode() == SettingsScript.ControlMode.JOYSTICK, "joystick control mode")
+	s.free()
+	DirAccess.remove_absolute("user://test_settings2.cfg")
+
+
+func _jpg(w: int, h: int, col: Color) -> PackedByteArray:
+	var img := Image.create(w, h, false, Image.FORMAT_RGB8)
+	img.fill(col)
+	return img.save_jpg_to_buffer(0.9)
+
+
+func test_covers() -> void:
+	group("cover artwork")
+	var osu_text := _sample_osu("Insane", 300, 120.0).replace("[TimingPoints]", "[Events]\n//Background and Video events\n0,0,\"art.jpg\",0,0\n\n[TimingPoints]")
+	var parsed := OsuParser.parse(osu_text)
+	check(parsed["background"] == "art.jpg", "[Events] background parsed")
+	var zpath := "user://test_cover.osz"
+	var zp := ZIPPacker.new()
+	zp.open(zpath)
+	for f in [["map.osu", osu_text.to_utf8_buffer()], ["audio.mp3", PackedByteArray([1, 2, 3])],
+			["art.jpg", _jpg(64, 36, Color.RED)], ["huge_other.jpg", _jpg(800, 600, Color.BLUE)]]:
+		zp.start_file(f[0])
+		zp.write_file(f[1])
+		zp.close_file()
+	zp.close()
+	var got := OsuParser.read_osz(zpath)
+	check(got.get("cover_name", "") == "art.jpg", "the [Events] image wins over a bigger file")
+	DirAccess.remove_absolute(zpath)
+	var lib = root.get_node_or_null("SongLibrary")
+	if lib == null:
+		return
+	parsed["title"] = "Cover Install Test"
+	var ids: Array = lib.install_osu(parsed, PackedByteArray([0, 1, 2]), "mp3", "test", _jpg(1280, 720, Color.GREEN))
+	lib.scan()
+	var key := MapBuilder.slugify("Test Artist_Cover Install Test")
+	var diffs: Array = lib.difficulties_of(key)
+	check(ids.size() == 2 and diffs.size() == 2, "installed with cover")
+	if diffs.size() == 2:
+		check(diffs[0]["cover_path"] == diffs[1]["cover_path"] and String(diffs[0]["cover_path"]).ends_with("cover.jpg"), "difficulties share cover.jpg")
+		var tex: Texture2D = lib.cover_texture(diffs[0])
+		check(tex != null and maxi(tex.get_width(), tex.get_height()) <= 512, "cover resized to <= 512 px")
+	lib.delete_user_set(key)
+	var starter: Dictionary = {}
+	for s2 in lib.songs:
+		if s2["starter"]:
+			starter = s2
+	check(not starter.is_empty() and lib.cover_texture(starter) != null, "bundled starter track has a cover")
+
+
+func test_skins() -> void:
+	group("skins folder")
+	Skins.ensure_dirs()
+	var src := "user://test_skin_src.png"
+	var img := Image.create(600, 300, false, Image.FORMAT_RGBA8)
+	img.fill(Color(1, 1, 1, 0.5))
+	img.save_png(src)
+	var dest := Skins.import_image(src, "cursors")
+	check(dest.begins_with("user://skins/cursors/"), "imported into user://skins/cursors")
+	check(Skins.list("cursors").has(dest), "listed in the cursor library")
+	var tex := Skins.texture(dest)
+	check(tex != null and tex.get_width() <= 256, "cursor downsized to <= 256 px")
+	check(Skins.import_image("user://does_not_exist.png", "notes") == "", "bad file is rejected")
+	Skins.remove(dest)
+	check(not Skins.list("cursors").has(dest), "removed from the library")
+	DirAccess.remove_absolute(src)

@@ -151,7 +151,7 @@ func start_game(song: Dictionary, mods: Dictionary) -> void:
 	game.song = song
 	game.mods = mods
 	game.exit_requested.connect(func() -> void: go("maps"))
-	game.retry_requested.connect(func() -> void: start_game.call_deferred(_last_song, _last_mods))
+	game.retry_requested.connect(func() -> void: game.call("restart_run"))
 	add_child(game)
 
 

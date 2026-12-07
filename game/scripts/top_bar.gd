@@ -7,7 +7,7 @@ const Rank = preload("res://scripts/RankCalculator.gd")
 
 const NAV := [
 	["home", "home", "Home"], ["maps", "maps", "Maps"], ["hub", "hub", "Online Hub"],
-	["visuals", "visuals", "Visuals"], ["settings", "settings", "Settings"], ["info", "info", "Info"],
+	["visuals", "visuals", "Skins"], ["settings", "settings", "Settings"], ["info", "info", "Info"],
 ]
 
 var shell: Node

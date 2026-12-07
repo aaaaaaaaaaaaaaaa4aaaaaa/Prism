@@ -9,7 +9,12 @@ const P = preload("res://scripts/palette.gd")
 const OsuParser = preload("res://scripts/osu_parser.gd")
 const MapBuilder = preload("res://scripts/map_builder.gd")
 
-const CHIPS := ["Nightcore", "Camellia", "Breakcore", "Speedcore", "Anime"]
+const GENRE_PILLS := [["All", ""], ["Nightcore", "nightcore"], ["J-Core / Camellia", "camellia"],
+	["Breakcore", "breakcore"], ["DnB", "drum and bass"], ["Anime", "tv size"], ["Vocaloid", "vocaloid"],
+	["Hardstyle", "hardstyle"]]
+const COVER_URL := "https://assets.ppy.sh/beatmaps/%d/covers/list@2x.jpg"
+const THUMB_DIR := "user://cache/covers"
+const THUMB_WORKERS := 4
 const UA := ["User-Agent: Prism/2.0 (Godot)", "Accept: application/json"]
 const CACHE := "user://cache"
 const MAX_AUDIO := 15 * 1024 * 1024
@@ -44,12 +49,22 @@ var _results: Array = []
 var _cards := {}             # set_id -> {button, bar, label}
 var _dl_queue: Array = []    # set ids waiting
 var _dl_set := {}            # current download set dict
+var _pills: Array[Button] = []
+var _thumb_queue: Array = []      # [set_id, holder Control]
+var _thumb_free: Array[HTTPRequest] = []
 var _dl_order: Array = []   # [mirror_index, url_index]; the last pair that worked moves to the front
 var _dl_try := 0
 
 
 func _ready() -> void:
 	DirAccess.make_dir_recursive_absolute(CACHE)
+	DirAccess.make_dir_recursive_absolute(THUMB_DIR)
+	for i in THUMB_WORKERS:
+		var hr := HTTPRequest.new()
+		hr.timeout = 15.0
+		hr.use_threads = true
+		add_child(hr)
+		_thumb_free.append(hr)
 	_http_search = HTTPRequest.new()
 	_http_search.timeout = 20.0
 	_http_search.use_threads = true
@@ -62,7 +77,7 @@ func _ready() -> void:
 	_http_dl.request_completed.connect(_on_download_done)
 	add_child(_http_dl)
 	_build()
-	_start_search("nightcore")
+	_start_search("")
 
 
 func _build() -> void:
@@ -87,7 +102,7 @@ func _build() -> void:
 	hv.add_theme_constant_override("separation", -2)
 	head.add_child(hv)
 	hv.add_child(UI.label("Online Song Hub", 26, P.ICE))
-	hv.add_child(UI.label("Ranked & loved maps from public osu! mirrors, converted to 3x3 on your phone.", 14, P.STEEL))
+	hv.add_child(UI.label("Ranked & loved maps across genres from public osu! mirrors, with cover art, converted to 3x3 on your phone.", 14, P.STEEL))
 	head.add_child(UI.spacer())
 	_search = LineEdit.new()
 	_search.placeholder_text = "Search songs, artists, mappers"
@@ -103,14 +118,16 @@ func _build() -> void:
 	var chips := HBoxContainer.new()
 	chips.add_theme_constant_override("separation", 8)
 	v.add_child(chips)
-	for c in CHIPS:
-		var b := UI.chip(c, false, P.MAGENTA, 16)
-		b.toggle_mode = false
-		var q: String = c
+	var group := ButtonGroup.new()
+	for g in GENRE_PILLS:
+		var b := UI.chip(g[0], g[1] == "", P.MAGENTA, 15)
+		b.button_group = group
+		var q: String = g[1]
 		b.pressed.connect(func() -> void:
-			_search.text = q.to_lower()
-			_start_search(q.to_lower()))
+			_search.text = q
+			_start_search(q))
 		chips.add_child(b)
+		_pills.append(b)
 	chips.add_child(UI.spacer())
 	_fast_chip = UI.chip("140+ BPM only", true, P.GOLD, 15)
 	_fast_chip.toggled.connect(func(_on: bool) -> void: _render())
@@ -134,8 +151,6 @@ func _build() -> void:
 
 func _start_search(q: String) -> void:
 	_query = q.strip_edges()
-	if _query == "":
-		_query = "nightcore"
 	_mirror_i = 0
 	_results.clear()
 	_render()
@@ -148,7 +163,7 @@ func _search_next_mirror() -> void:
 		_status.add_theme_color_override("font_color", P.CRIMSON)
 		return
 	var m: Dictionary = MIRRORS[_mirror_i]
-	_status.text = "Searching %s for \"%s\"..." % [m["name"], _query]
+	_status.text = "Searching %s for %s..." % [m["name"], ("\"%s\"" % _query) if _query != "" else "popular maps"]
 	_status.add_theme_color_override("font_color", P.STEEL)
 	_http_search.cancel_request()
 	var url: String = (m["search"] as Callable).call(_query)
@@ -239,6 +254,50 @@ func _render() -> void:
 		_grid.add_child(UI.label("Nothing at 140+ BPM here. Turn off the BPM filter or search for something else.", 16, P.STEEL))
 
 
+# ------------------------------------------------------------------ cover thumbnails
+
+func _queue_thumb(id: int, holder: Control) -> void:
+	var cached := "%s/%d.jpg" % [THUMB_DIR, id]
+	if FileAccess.file_exists(cached):
+		_set_thumb(holder, FileAccess.get_file_as_bytes(cached))
+		return
+	_thumb_queue.append([id, holder])
+	_pump_thumbs()
+
+
+func _pump_thumbs() -> void:
+	while not _thumb_queue.is_empty() and not _thumb_free.is_empty():
+		var job: Array = _thumb_queue.pop_front()
+		if not is_instance_valid(job[1]):
+			continue
+		var hr: HTTPRequest = _thumb_free.pop_back()
+		var id: int = job[0]
+		var holder: Control = job[1]
+		var cb := func(result: int, code: int, _h: PackedStringArray, body: PackedByteArray) -> void:
+			_thumb_free.append(hr)
+			if result == HTTPRequest.RESULT_SUCCESS and code == 200 and body.size() > 100:
+				var f := FileAccess.open("%s/%d.jpg" % [THUMB_DIR, id], FileAccess.WRITE)
+				if f:
+					f.store_buffer(body)
+					f.close()
+				if is_instance_valid(holder):
+					_set_thumb(holder, body)
+			_pump_thumbs.call_deferred()
+		hr.request_completed.connect(cb, CONNECT_ONE_SHOT)
+		if hr.request(COVER_URL % id, PackedStringArray(UA)) != OK:
+			hr.request_completed.disconnect(cb)
+			_thumb_free.append(hr)
+
+
+func _set_thumb(holder: Control, bytes: PackedByteArray) -> void:
+	var img := Image.new()
+	if img.load_jpg_from_buffer(bytes) != OK:
+		return
+	for c in holder.get_children():
+		c.queue_free()
+	holder.add_child(UI.texture_cover(ImageTexture.create_from_image(img), Vector2(84, 84), 12))
+
+
 func _installed(s: Dictionary) -> bool:
 	return SongLibrary.has_set(MapBuilder.slugify("%s_%s" % [s["artist"], s["title"]]))
 
@@ -253,9 +312,13 @@ func _result_card(s: Dictionary) -> Control:
 	var h := HBoxContainer.new()
 	h.add_theme_constant_override("separation", 14)
 	pc.add_child(h)
-	var cov := UI.cover(str(s["id"]), float(s["stars"]), 84)
-	cov.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	h.add_child(cov)
+	var holder := Control.new()
+	holder.custom_minimum_size = Vector2(84, 84)
+	holder.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	holder.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	holder.add_child(UI.cover(str(s["id"]), float(s["stars"]), 84))
+	h.add_child(holder)
+	_queue_thumb(int(s["id"]), holder)
 	var v := VBoxContainer.new()
 	v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	v.add_theme_constant_override("separation", -1)
@@ -415,7 +478,8 @@ func _install(path: String) -> void:
 		_fail_download("audio is larger than 15 MB")
 		return
 	var ext := String(got["audio_name"]).get_extension().to_lower()
-	var ids := SongLibrary.install_osu(got["osu"], audio, ext if ext in ["ogg", "mp3"] else "mp3", "osu! beatmapset %d" % id)
+	var ids := SongLibrary.install_osu(got["osu"], audio, ext if ext in ["ogg", "mp3"] else "mp3",
+		"osu! beatmapset %d" % id, got.get("cover_bytes", PackedByteArray()))
 	if ids.is_empty():
 		_fail_download("map too short to convert")
 		return

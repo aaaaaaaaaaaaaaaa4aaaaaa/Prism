@@ -312,6 +312,34 @@ static func cover(seed_text: String, stars: float, size: float) -> ColorRect:
 	return cr
 
 
+## Song artwork: the map's cover.jpg when present (rounded, cover-fit), otherwise
+## the procedural neon cover. `song` is a SongLibrary entry.
+static func song_cover(song: Dictionary, size: float, radius: int = 12) -> Control:
+	var tex: Texture2D = null
+	var lib = Engine.get_main_loop().root.get_node_or_null("SongLibrary") if Engine.get_main_loop() else null
+	if lib != null:
+		tex = lib.cover_texture(song)
+	if tex == null:
+		return cover(String(song.get("set_key", song.get("title", ""))), float(song.get("difficulty", 3.0)), size)
+	return texture_cover(tex, Vector2(size, size), radius)
+
+
+static func texture_cover(tex: Texture2D, box: Vector2, radius: int = 12) -> Control:
+	var frame := PanelContainer.new()
+	frame.custom_minimum_size = box
+	frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	frame.clip_children = CanvasItem.CLIP_CHILDREN_AND_DRAW
+	var sb := flat_box(P.PANEL_SOLID, radius)
+	frame.add_theme_stylebox_override("panel", sb)
+	var tr := TextureRect.new()
+	tr.texture = tex
+	tr.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	tr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+	tr.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	frame.add_child(tr)
+	return frame
+
+
 static func grade_color(g: String) -> Color:
 	match g:
 		"SS":

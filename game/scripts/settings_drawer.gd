@@ -160,12 +160,13 @@ func _build_section(sec: Dictionary) -> void:
 		_add_row(_setting_row(item), "%s %s %s" % [item["label"], item.get("hint", ""), sec["title"]], id)
 		if item["key"] == "audio/offset_ms":
 			_add_row(_calibrator_row(), "tap calibrate calibration offset latency sync " + String(sec["title"]), id)
+	if id == "skin":
+		_add_row(_action_row("Skins, Cursors & Backgrounds", "Import images, pick presets and watch the live preview.", "OPEN", Color("a54bff"),
+			func() -> void: shell.go("visuals")), "skins custom cursor notes background image import preview", id)
 	if id == "profile":
 		_add_row(_action_row("Profile Switcher & Creator", "Create, switch, rename or delete local profiles.", "OPEN", P.CYAN,
 			func() -> void: shell.go("profiles")), "profile switch create rename delete", id)
 		_add_row(_career_row(), "career stats total pp rank tier plays", id)
-		_add_row(_action_row("Visual Customizer", "Background layers, tint and live gameplay preview.", "OPEN", Color("a54bff"),
-			func() -> void: shell.go("visuals")), "visuals background layers chevron rays image tint", id)
 		_add_row(_action_row("Reset Settings", "Restore every option to its default.", "RESET", P.CRIMSON,
 			func() -> void: UI.confirm(self, "Reset all settings?", "Every option returns to its default value. Scores and profiles are kept.", "Reset", Settings.reset_all)),
 			"reset settings defaults", id)
@@ -242,11 +243,41 @@ func _setting_row(item: Dictionary) -> Control:
 				row.add_child(c)
 				btns.append(c)
 			_widgets[key] = [btns, null]
+		"color":
+			var row := HBoxContainer.new()
+			row.add_theme_constant_override("separation", 8)
+			v.add_child(row)
+			var sw: Array = []
+			for hex in Settings.SWATCHES:
+				var b := _swatch(hex, String(value).to_lower() == String(hex).to_lower())
+				var hx: String = hex
+				b.pressed.connect(func() -> void: Settings.set_value(key, hx))
+				row.add_child(b)
+				sw.append(b)
+			_widgets[key] = [sw, null]
 	if item.has("hint"):
 		var hl := UI.label(item["hint"], 13, P.STEEL)
 		hl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		v.add_child(hl)
 	return pc
+
+
+func _swatch(hex: String, on: bool) -> Button:
+	var b := Button.new()
+	b.focus_mode = Control.FOCUS_NONE
+	b.custom_minimum_size = Vector2(44, 44)
+	b.set_meta("hex", hex)
+	_style_swatch(b, on)
+	return b
+
+
+func _style_swatch(b: Button, on: bool) -> void:
+	var c := Color(String(b.get_meta("hex")))
+	var sb := UI.accent_box(c, 0.9, 22, 1.0)
+	sb.border_color = P.ICE if on else Color(c, 0.6)
+	sb.set_border_width_all(3 if on else 1)
+	for st in ["normal", "hover", "pressed", "hover_pressed"]:
+		b.add_theme_stylebox_override(st, sb)
 
 
 func _on_setting_changed(key: String, value: Variant) -> void:
@@ -265,6 +296,9 @@ func _on_setting_changed(key: String, value: Variant) -> void:
 					(w[1] as Label).text = Settings.format_value(item, value)
 	elif w[0] is CheckButton:
 		(w[0] as CheckButton).set_pressed_no_signal(bool(value))
+	elif w[0] is Array and not (w[0] as Array).is_empty() and (w[0] as Array)[0].has_meta("hex"):
+		for b in w[0]:
+			_style_swatch(b, String(b.get_meta("hex")).to_lower() == String(value).to_lower())
 	elif w[0] is Array:
 		var btns: Array = w[0]
 		if int(value) < btns.size():
@@ -357,6 +391,9 @@ func _filter(text: String) -> void:
 func _jump_to(id: String) -> void:
 	_search.text = ""
 	_filter("")
+	# Wait for the container layout so header positions are real.
+	await get_tree().process_frame
+	await get_tree().process_frame
 	if _headers.has(id):
 		var target: Control = _headers[id]
 		_scroll.scroll_vertical = int(target.position.y)

@@ -7,20 +7,30 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
-      song_query:
-        description: "Song tags, comma separated (e.g. nightcore,camellia,breakcore)"
+      song_genres:
+        description: "Genres, comma separated (blank = all: nightcore,camellia,breakcore,speedcore,dnb,hardstyle,frenchcore,anime openings,vocaloid,touhou remix,j-core,chiptune,electronic,dubstep)"
         required: false
-        default: "nightcore"
+        default: ""
+        type: string
+      song_query:
+        description: "Extra search terms mixed in, comma separated (e.g. kobaryo,xi)"
+        required: false
+        default: ""
         type: string
       song_limit:
         description: "Maximum number of songs to download"
         required: false
-        default: "15"
+        default: "30"
         type: string
       min_bpm:
         description: "Skip songs slower than this BPM"
         required: false
         default: "140"
+        type: string
+      max_bpm:
+        description: "Skip songs faster than this BPM"
+        required: false
+        default: "300"
         type: string
 
 permissions:
@@ -42,7 +52,7 @@ jobs:
   build:
     name: Beatmaps + Android APK
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 100
 
     steps:
       - name: Checkout
@@ -74,17 +84,22 @@ jobs:
 
       - name: Fetch songs (osu! mirrors, Internet Archive fallback)
         continue-on-error: true
-        timeout-minutes: 20
-        env:
-          SONG_QUERY: ${{ github.event.inputs.song_query || 'nightcore' }}
-          SONG_LIMIT: ${{ github.event.inputs.song_limit || '15' }}
-          MIN_BPM: ${{ github.event.inputs.min_bpm || '140' }}
-        run: |
-          python tools/fetch_songs.py --query "$SONG_QUERY" --limit "$SONG_LIMIT" --min-bpm "$MIN_BPM" --out build/downloads
-
-      - name: Generate beatmaps (osu! timing or librosa, -14 LUFS)
-        continue-on-error: true
         timeout-minutes: 30
+        env:
+          SONG_GENRES: ${{ github.event.inputs.song_genres || '' }}
+          SONG_QUERY: ${{ github.event.inputs.song_query || '' }}
+          SONG_LIMIT: ${{ github.event.inputs.song_limit || '30' }}
+          MIN_BPM: ${{ github.event.inputs.min_bpm || '140' }}
+          MAX_BPM: ${{ github.event.inputs.max_bpm || '300' }}
+        run: |
+          args=(--limit "$SONG_LIMIT" --min-bpm "$MIN_BPM" --max-bpm "$MAX_BPM" --out build/downloads)
+          if [ -n "$SONG_GENRES" ]; then args+=(--genres "$SONG_GENRES"); fi
+          if [ -n "$SONG_QUERY" ]; then args+=(--query "$SONG_QUERY"); fi
+          python tools/fetch_songs.py "${args[@]}"
+
+      - name: Generate beatmaps + covers (osu! timing or librosa, -14 LUFS)
+        continue-on-error: true
+        timeout-minutes: 45
         run: |
           python tools/generate_maps.py --input build/downloads --output game/beatmaps
 
@@ -93,7 +108,7 @@ jobs:
           echo "Beatmaps in the APK:"
           for d in game/beatmaps/*/; do
             if [ -f "$d/map.json" ]; then
-              python -c "import json,sys; m=json.load(open(sys.argv[1])); print(f\"  - {m['artist']} - {m['title']} [{m.get('version','')}] ({len(m['notes'])} notes, {m['difficulty']} stars)\")" "$d/map.json"
+              python -c "import json,sys; m=json.load(open(sys.argv[1])); print(f\"  - {m['artist']} - {m['title']} [{m.get('version','')}] ({len(m['notes'])} notes, {m['difficulty']} stars, {m.get('genre','')}, cover={'yes' if m.get('cover') else 'no'})\")" "$d/map.json"
             fi
           done
           test -f game/beatmaps/starter_track/map.json
@@ -225,7 +240,7 @@ jobs:
           timeout 900 godot --headless --path game --import 2>&1 | tee build-import.log
           test -d game/.godot/imported
 
-      - name: Run GDScript tests (PP, tiers, profiles, settings, osu! conversion)
+      - name: Run GDScript tests (PP, tiers, profiles, settings, osu! conversion, skins, covers)
         run: timeout 300 godot --headless --path game -s res://tests/run_tests.gd
 
       - name: Export Android APK

@@ -28,11 +28,20 @@ hardest difficulty's timing, and converts it on the phone into Normal and Hard
 
 **In the APK build:** go to **Actions → Build Prism APK → Run workflow**:
 
-| Input        | Default     | Meaning                                              |
-|--------------|-------------|------------------------------------------------------|
-| `song_query` | `nightcore` | Comma-separated tags, e.g. `nightcore,camellia,breakcore` |
-| `song_limit` | `15`        | Maximum number of songs to download                  |
-| `min_bpm`    | `140`       | Skip slower songs                                    |
+| Input         | Default     | Meaning                                                         |
+|---------------|-------------|-----------------------------------------------------------------|
+| `song_genres` | all 14      | e.g. `nightcore,camellia,dnb,vocaloid` (blank = every genre)    |
+| `song_query`  | blank       | Extra search terms mixed in, e.g. `kobaryo,xi`                  |
+| `song_limit`  | `30`        | Maximum number of songs                                         |
+| `min_bpm` / `max_bpm` | `140` / `300` | BPM range                                        |
+
+The genres are Nightcore, Camellia, Breakcore, Speedcore, DnB, Hardstyle,
+Frenchcore, Anime Openings, Vocaloid, Touhou Remix, J-Core, Chiptune,
+Electronic and Dubstep. The fetcher cycles across genres, sorts by plays,
+and takes at most two sets per mapper so a pack stays varied. Each song keeps
+its artwork as `cover.jpg` (max 512 px), taken from the `.osu` `[Events]`
+background or the largest image in the archive. Songs with no artwork get a
+procedural neon cover. In-app Hub downloads keep their artwork too.
 
 The pipeline searches the osu! mirrors NeriNyan, Nekoha, catboy.best and
 osu.direct, in that order. If they fail, it falls back to openly licensed audio
@@ -64,7 +73,13 @@ artifact but do not publish a release.
 
 * **Relative Trackpad (default):** drag anywhere on the screen. The cursor moves by your
   finger's motion × the Sensitivity setting, so your finger never covers the grid.
-* **Direct Touch:** the cursor jumps to the cell under your finger.
+* **Direct Touch / Swipe:** the cursor follows your finger across the grid.
+* **Side Joystick:** a virtual analog stick on the left or right. You can set
+  it to floating or fixed, and adjust its radius, deadzone and curve. Its
+  response is either Position (aim) or Velocity (steer). Switch modes in
+  Settings or with the CTRL chip before a run.
+* **Gamepad:** a Bluetooth or USB controller's left stick aims. Start pauses
+  and Back restarts instantly.
 * A note counts as a hit if the cursor is over it when it reaches the grid. Hits within
   50 ms score PERFECT, within 90 ms GREAT, and the rest OK. A note missed by more than
   130 ms is a MISS.
@@ -76,9 +91,21 @@ artifact but do not publish a release.
   * **Display & Visuals:** FPS (60, 90, 120 or uncapped), glow, FOV kick,
     trail and the hit-error bar.
   * **Profile & Data:** profile tools and resets.
-* **Visuals** stacks background layers (Tunnel, Chevron, Rays, Nebula, or an
-  imported image with an R/G/B/opacity tint). A live autoplay preview shows
-  the result.
+* **Skins** has four tabs: Background, Cursor, Notes & Grid, and HUD. A live
+  autoplay preview shows every change.
+  * **Cursor:** presets (Prism Orb, Soft Glow, Crisp Dot, Star) or your own
+    image, with size, color and trail length.
+  * **Notes:** Neon, Solid, Thin Frame, Gradient, Directional, or your own
+    image.
+  * **Grid:** the 3x3 lines are off by default for a minimal look; choose
+    None, Corners, Border or Full Grid.
+  * **Background:** stacked layers (Tunnel, Chevron, Rays, Nebula, an image,
+    or the song cover) with dim and an RGB/opacity tint.
+  * Imported images are copied to `user://skins/cursors|notes|backgrounds/`.
+* **HUD:** toggle the combo, accuracy, grade, score, counters, bars, the
+  millisecond hit-error bar and the FOV pulse.
+* **Results** shows the grade, accuracy, max combo, PP gained, your average
+  hit offset (ms) and unstable rate. Retry restarts instantly in place.
 
 ## Repository layout
 

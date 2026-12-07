@@ -10,12 +10,12 @@ const UI = preload("res://scripts/ui_theme.gd")
 const Sfx = preload("res://scripts/sfx.gd")
 const Rank = preload("res://scripts/RankCalculator.gd")
 const StageScript = preload("res://scripts/stage.gd")
+const JoystickScript = preload("res://scripts/joystick.gd")
 
 enum State { PREROLL, PLAYING, FINISHED }
 enum NoteState { PENDING, HIT, MISSED }
 
 const CURSOR_LIMIT := 1.75
-const HIT_HALF := 0.5 + 0.12
 const EARLY_TOLERANCE := 0.018
 
 ## Song dictionary from SongLibrary (set before adding to the tree).
@@ -44,6 +44,13 @@ var _hit_window := 0.13
 var _perfect := 0.05
 var _great := 0.09
 var _haptics := true
+var _hit_half := 0.62
+var _mode := 0
+var _pad_was_active := false
+var _offsets: Array[float] = []    # hit timing (s, real time) for the results breakdown
+var _fail_tween: Tween
+var _joy: JoystickScript
+var _counters_label: Label
 
 var _cursor := Vector2.ZERO
 var _direct_target := Vector2.ZERO
@@ -83,6 +90,7 @@ func _ready() -> void:
 	_load_song()
 	_build_audio()
 	_build_hud()
+	stage.set_cover(SongLibrary.cover_texture(song))
 
 
 # ---------------------------------------------------------------- setup
@@ -101,6 +109,8 @@ func _load_song() -> void:
 	_perfect = _hit_window * 0.38
 	_great = _hit_window * 0.7
 	_haptics = bool(Settings.get_value("controls/haptics"))
+	_hit_half = 0.5 + float(Settings.get_value("controls/hitbox"))
+	_mode = int(mods.get("control_mode", Settings.control_mode()))
 	_bpm = maxf(float(song.get("bpm", 120.0)), 1.0)
 	var first_t: float = _notes[0]["t"] if not _notes.is_empty() else 2.0
 	_preroll = clampf(_approach + 1.2 * _speed - first_t, 0.8, 4.0)
@@ -183,7 +193,7 @@ func _build_hud() -> void:
 	btns.offset_right = -24
 	_hud.add_child(btns)
 	var restart := UI.icon_button("restart", "", 22, P.ICE, 60)
-	restart.pressed.connect(func() -> void: retry_requested.emit())
+	restart.pressed.connect(restart_run)
 	btns.add_child(restart)
 	var pause := UI.icon_button("pause", "", 22, P.ICE, 60)
 	pause.pressed.connect(_pause)
@@ -220,6 +230,32 @@ func _build_hud() -> void:
 	_error_bar.offset_bottom = -16
 	_error_bar.visible = bool(Settings.get_value("display/hit_error_bar"))
 	_hud.add_child(_error_bar)
+
+	_counters_label = UI.label("", 16, P.STEEL)
+	_counters_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_counters_label.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	_counters_label.offset_left = -260
+	_counters_label.offset_right = -28
+	_counters_label.offset_top = 92
+	_counters_label.offset_bottom = 140
+	_hud.add_child(_counters_label)
+
+	_joy = JoystickScript.new()
+	_joy.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_joy.configure()
+	_joy.visible = _mode == Settings.ControlMode.JOYSTICK
+	_hud.add_child(_joy)
+	_apply_hud_toggles()
+
+
+func _apply_hud_toggles() -> void:
+	_score_label.visible = bool(Settings.get_value("hud/score"))
+	_acc_label.visible = bool(Settings.get_value("hud/accuracy"))
+	_grade_label.visible = bool(Settings.get_value("hud/grade"))
+	_combo_label.visible = bool(Settings.get_value("hud/combo"))
+	_counters_label.visible = bool(Settings.get_value("hud/counters"))
+	_progress.visible = bool(Settings.get_value("hud/progress"))
+	_health_bar.visible = _progress.visible
 
 
 # ---------------------------------------------------------------- timing
@@ -274,10 +310,31 @@ func _process(delta: float) -> void:
 
 
 func _update_cursor(delta: float) -> void:
-	if Settings.control_mode() == Settings.ControlMode.DIRECT and _has_direct_target:
+	var sens := Settings.sensitivity()
+	if _mode == Settings.ControlMode.DIRECT and _has_direct_target:
 		_cursor = _cursor.lerp(_direct_target, 1.0 - exp(-delta * 45.0))
+	elif _mode == Settings.ControlMode.JOYSTICK:
+		_cursor = _apply_stick(_cursor, _joy.value, _joy.active, sens, delta)
+	# Physical controller: left stick (works alongside any touch mode).
+	if bool(Settings.get_value("controls/gamepad")) and not Input.get_connected_joypads().is_empty():
+		var dev: int = Input.get_connected_joypads()[0]
+		var raw := Vector2(Input.get_joy_axis(dev, JOY_AXIS_LEFT_X), -Input.get_joy_axis(dev, JOY_AXIS_LEFT_Y))
+		var v := JoystickScript.shape(raw, maxf(float(Settings.get_value("controls/joy_deadzone")), 0.12), float(Settings.get_value("controls/joy_curve")))
+		if v != Vector2.ZERO or _pad_was_active:
+			_cursor = _apply_stick(_cursor, v, true, sens, delta)
+		_pad_was_active = v != Vector2.ZERO
 	_cursor = _cursor.clamp(Vector2(-CURSOR_LIMIT, -CURSOR_LIMIT), Vector2(CURSOR_LIMIT, CURSOR_LIMIT))
 	stage.set_cursor(_cursor, delta)
+
+
+## Position response maps stick deflection onto the grid (centre = middle cell);
+## velocity response steers the cursor like a thumbstick camera.
+func _apply_stick(cur: Vector2, v: Vector2, held: bool, sens: float, delta: float) -> Vector2:
+	if int(Settings.get_value("controls/joy_response")) == 1:
+		return cur + v * float(Settings.get_value("controls/joy_speed")) * sens * 0.7 * delta
+	if not held:
+		return cur
+	return cur.lerp(v * 1.5 * sens, 1.0 - exp(-delta * 40.0))
 
 
 func _update_notes(t: float) -> void:
@@ -296,7 +353,7 @@ func _update_notes(t: float) -> void:
 		var dt := t - nt
 		var npos := Vector2(float(n["x"]) - 1.0, float(n["y"]) - 1.0)
 		if _note_state[idx] == NoteState.PENDING and _state == State.PLAYING:
-			if dt >= -EARLY_TOLERANCE and absf(_cursor.x - npos.x) <= HIT_HALF and absf(_cursor.y - npos.y) <= HIT_HALF:
+			if dt >= -EARLY_TOLERANCE and absf(_cursor.x - npos.x) <= _hit_half and absf(_cursor.y - npos.y) <= _hit_half:
 				_register_hit(idx, dt, npos)
 			elif dt > _hit_window:
 				_register_miss(idx)
@@ -308,7 +365,11 @@ func _update_notes(t: float) -> void:
 			if _note_state[idx] == NoteState.MISSED:
 				fade *= clampf(1.0 - (dt - _hit_window) * 4.0, 0.0, 1.0) * 0.6
 				remove = fade <= 0.0 or z > 3.0
-			stage.place_note(m, npos, z, fade, clampf(1.0 - absf(dt) * 10.0, 0.0, 1.0) * 0.5)
+			var ndir := Vector2.ZERO
+			if idx + 1 < _notes.size():
+				var nx: Dictionary = _notes[idx + 1]
+				ndir = Vector2(float(nx["x"]) - float(n["x"]), float(nx["y"]) - float(n["y"]))
+			stage.place_note(m, npos, z, fade, clampf(1.0 - absf(dt) * 10.0, 0.0, 1.0) * 0.5, ndir)
 		if remove:
 			stage.release_note(m)
 			_note_mesh[idx] = null
@@ -353,6 +414,7 @@ func _register_hit(idx: int, dt: float, npos: Vector2) -> void:
 	if _haptics:
 		Input.vibrate_handheld(8)
 	stage.hit_fx(npos)
+	_offsets.append(dt / _speed)
 	_error_bar.add_hit(dt / _speed, col)
 	_show_judgement(text, col)
 	_bump_combo()
@@ -387,6 +449,8 @@ func _update_hud(t: float) -> void:
 	var dur := maxf(float(song.get("duration_ms", 1000)) / 1000.0, 1.0)
 	_progress.value = clampf(t / dur, 0.0, 1.0)
 	_health_bar.value = lerpf(_health_bar.value, _health, 0.25)
+	if _counters_label.visible:
+		_counters_label.text = "MISSES %d\nNOTES %d/%d" % [_counts["miss"], _judged - int(_counts["miss"]), _notes.size()]
 
 
 func _accuracy() -> float:
@@ -427,9 +491,9 @@ func _on_music_finished() -> void:
 
 func _fail() -> void:
 	_failed = true
-	var tw := create_tween()
-	tw.tween_property(_music, "pitch_scale", 0.3, 0.9)
-	tw.parallel().tween_property(_music, "volume_db", -40.0, 0.9)
+	_fail_tween = create_tween()
+	_fail_tween.tween_property(_music, "pitch_scale", 0.3, 0.9)
+	_fail_tween.parallel().tween_property(_music, "volume_db", -40.0, 0.9)
 	_finish_timer = 0.9
 	_show_judgement("FAILED", P.CRIMSON)
 
@@ -437,24 +501,47 @@ func _fail() -> void:
 # ---------------------------------------------------------------- input
 
 func _unhandled_input(event: InputEvent) -> void:
-	if _paused or _state == State.FINISHED:
+	if event is InputEventJoypadButton and event.pressed:
+		match event.button_index:
+			JOY_BUTTON_START:
+				if _paused:
+					_resume()
+				else:
+					_pause()
+			JOY_BUTTON_BACK:
+				restart_run()
+			JOY_BUTTON_A:
+				if _paused:
+					_resume()
 		return
-	if Settings.control_mode() == Settings.ControlMode.TRACKPAD:
-		if event is InputEventScreenDrag:
-			var vp := get_viewport().get_visible_rect().size
-			var px_per_unit := minf(vp.x, vp.y) * 0.55 / 3.0
-			var rel: Vector2 = event.relative
-			_cursor += Vector2(rel.x, -rel.y) / px_per_unit * Settings.sensitivity()
-	else:
-		if event is InputEventScreenTouch and event.pressed:
-			_set_direct(event.position)
-		elif event is InputEventScreenDrag:
-			_set_direct(event.position)
 	if event is InputEventKey and event.pressed:
 		if event.keycode == KEY_ESCAPE:
 			_pause()
 		elif event.keycode == KEY_QUOTELEFT:
-			retry_requested.emit()
+			restart_run()
+		return
+	if _paused or _state == State.FINISHED:
+		return
+	match _mode:
+		Settings.ControlMode.TRACKPAD:
+			if event is InputEventScreenDrag:
+				var vp := get_viewport().get_visible_rect().size
+				var px_per_unit := minf(vp.x, vp.y) * 0.55 / 3.0
+				var rel: Vector2 = event.relative
+				_cursor += Vector2(rel.x, -rel.y) / px_per_unit * Settings.sensitivity()
+		Settings.ControlMode.DIRECT:
+			if event is InputEventScreenTouch and event.pressed:
+				_set_direct(event.position)
+			elif event is InputEventScreenDrag:
+				_set_direct(event.position)
+		Settings.ControlMode.JOYSTICK:
+			if event is InputEventScreenTouch:
+				if event.pressed and not _joy.active and _joy.owns(event.position):
+					_joy.press(event.index, event.position)
+				elif not event.pressed and event.index == _joy.touch_index:
+					_joy.release()
+			elif event is InputEventScreenDrag and event.index == _joy.touch_index:
+				_joy.move(event.position)
 
 
 func _set_direct(screen_pos: Vector2) -> void:
@@ -482,6 +569,48 @@ func handle_back() -> bool:
 	return true
 
 
+# ---------------------------------------------------------------- instant restart
+
+## Restarts the run in place (no scene reload): same stage, same loaded audio.
+func restart_run() -> void:
+	if _fail_tween:
+		_fail_tween.kill()
+	_clear_notes()
+	_note_state.fill(NoteState.PENDING)
+	_next_spawn = 0
+	_score = 0
+	_combo = 0
+	_max_combo = 0
+	_acc_points = 0
+	_judged = 0
+	_health = 1.0
+	_failed = false
+	_finish_timer = -1.0
+	_offsets.clear()
+	for k in _counts:
+		_counts[k] = 0
+	_music.stop()
+	_music.stream_paused = false
+	_music.pitch_scale = _speed
+	_music.volume_db = Settings.music_db()
+	_clock = 0.0
+	_last_audio_time = -100.0
+	var first_t: float = _notes[0]["t"] if not _notes.is_empty() else 2.0
+	_preroll = clampf(_approach + 1.2 * _speed - first_t, 0.8, 4.0)
+	_state = State.PREROLL
+	_paused = false
+	for o in [_pause_overlay, _results_overlay]:
+		if o != null and is_instance_valid(o):
+			o.queue_free()
+	_pause_overlay = null
+	_results_overlay = null
+	_combo_label.text = ""
+	_health_bar.value = 1.0
+	_error_bar.clear()
+	if _joy.active:
+		_joy.release()
+
+
 # ---------------------------------------------------------------- overlays
 
 func _pause() -> void:
@@ -499,7 +628,7 @@ func _pause() -> void:
 	resume.pressed.connect(_resume)
 	v.add_child(resume)
 	var restart := UI.button("RESTART", 20)
-	restart.pressed.connect(func() -> void: retry_requested.emit())
+	restart.pressed.connect(restart_run)
 	v.add_child(restart)
 	var quit := UI.button("SONG SELECT", 20)
 	quit.pressed.connect(func() -> void: exit_requested.emit())
@@ -590,7 +719,18 @@ func _show_results(summary: Dictionary, acc: float) -> void:
 		cell.add_child(UI.label(pair[0], 13, P.STEEL))
 		cell.add_child(UI.label(pair[1], 24, P.ICE))
 		stats.add_child(cell)
-	var counts := UI.label("PERFECT %d   ·   GREAT %d   ·   OK %d   ·   MISS %d" % [_counts["perfect"], _counts["great"], _counts["ok"], _counts["miss"]], 16, P.STEEL)
+	var timing := ""
+	if not _offsets.is_empty():
+		var mean := 0.0
+		for o in _offsets:
+			mean += o
+		mean /= _offsets.size()
+		var vsum := 0.0
+		for o in _offsets:
+			vsum += (o - mean) * (o - mean)
+		var ur := sqrt(vsum / _offsets.size()) * 10000.0
+		timing = "      AVG %+d ms  ·  UR %.0f" % [roundi(mean * 1000.0), ur]
+	var counts := UI.label("PERFECT %d   ·   GREAT %d   ·   OK %d   ·   MISS %d%s" % [_counts["perfect"], _counts["great"], _counts["ok"], _counts["miss"], timing], 16, P.STEEL)
 	counts.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	v.add_child(counts)
 
@@ -627,7 +767,7 @@ func _show_results(summary: Dictionary, acc: float) -> void:
 	v.add_child(row)
 	var retry := UI.button("RETRY", 22, P.CYAN)
 	retry.custom_minimum_size.x = 200
-	retry.pressed.connect(func() -> void: retry_requested.emit())
+	retry.pressed.connect(restart_run)
 	row.add_child(retry)
 	var back := UI.button("SONG SELECT", 22)
 	back.custom_minimum_size.x = 220
@@ -645,6 +785,10 @@ class HitErrorBar extends Control:
 
 	func _init() -> void:
 		mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+	func clear() -> void:
+		_ticks.clear()
+		queue_redraw()
 
 	func add_hit(offset_s: float, col: Color) -> void:
 		_ticks.append([offset_s, col, 0.0])

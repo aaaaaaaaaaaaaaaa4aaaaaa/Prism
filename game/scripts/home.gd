@@ -34,7 +34,7 @@ func _ready() -> void:
 	var brand := HBoxContainer.new()
 	brand.add_theme_constant_override("separation", 16)
 	left.add_child(brand)
-	var logo := UI.icon("prism", 72, P.MAGENTA)
+	var logo := UI.icon("prism_brand", 72, P.MAGENTA)
 	logo.set("line_width", 2.6)
 	brand.add_child(logo)
 	var title := UI.label("P R I S M", 72, P.CYAN)
@@ -52,7 +52,7 @@ func _ready() -> void:
 		["play", "PLAY", "Pick a map and go", P.CYAN, func() -> void: shell.go("maps")],
 		["hub", "SONG HUB", "Download Nightcore & electronic maps", P.MAGENTA, func() -> void: shell.go("hub")],
 		["trophy", "PROFILES & RANK", "Career stats, PP and tiers", P.GOLD, func() -> void: shell.go("profiles")],
-		["visuals", "VISUALS", "Background layers + live preview", Color("a54bff"), func() -> void: shell.go("visuals")],
+		["visuals", "SKINS & VISUALS", "Cursors, notes, backgrounds + live preview", Color("a54bff"), func() -> void: shell.go("visuals")],
 		["settings", "SETTINGS", "Audio, controls, display", P.STEEL, func() -> void: shell.open_settings()],
 		["exit", "EXIT", "", P.CRIMSON, func() -> void: get_tree().quit()],
 	]

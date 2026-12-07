@@ -1,6 +1,23 @@
 {
   "public": [
     {
+      "version": "Prism Release 3",
+      "date": "2026-12-07",
+      "notes": [
+        "New Side Joystick control mode: left or right side, floating or fixed, radius, deadzone, curve, and position or velocity response.",
+        "Gamepad and controller support: the left stick aims, Start pauses, Back restarts.",
+        "Minimal gameplay: the 3x3 lines are gone by default (corner brackets). Choose None, Corners, Border or Full Grid.",
+        "Skins: cursor presets (Prism Orb, Soft Glow, Crisp Dot, Star) or your own image, plus size, color and trail length.",
+        "Note skins: Neon, Solid, Thin Frame, Gradient, Directional, or your own image, with any color.",
+        "Import images into user://skins (cursors, notes, backgrounds). They show up instantly in the live preview.",
+        "Song cover art in Song Select and as a dimmed gameplay backdrop.",
+        "Online Hub: genre pills and cover thumbnails. Downloads now keep the song's artwork.",
+        "Instant in-place restart, and a results breakdown with average hit offset (ms) and unstable rate.",
+        "HUD toggles for combo, accuracy, grade, score, counters, bars and the hit-error bar.",
+        "Builds now pack up to 30 songs across 14 genres, from Nightcore and J-Core to DnB, Vocaloid and Dubstep."
+      ]
+    },
+    {
       "version": "Prism Release 2",
       "date": "2026-12-07",
       "notes": [
@@ -28,6 +45,16 @@
     }
   ],
   "dev": [
+    {
+      "version": "Dev Build — Covers & Genres",
+      "date": "2026-12-07",
+      "notes": [
+        "fetch_songs.py: --genres, --max-bpm, a per-mapper cap for variety, [Events] cover extraction and Unicode/Source/Tags metadata.",
+        "generate_maps.py writes cover.jpg (max 512 px, quality 80) or a procedural neon cover for every map.",
+        "New app icon: a split prism in magenta, cyan and gold.",
+        "Tests cover joystick shaping, cover extraction and install, the skin library and settings schema integrity."
+      ]
+    },
     {
       "version": "Dev Build — Pipeline",
       "date": "2026-12-07",

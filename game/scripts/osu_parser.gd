@@ -7,6 +7,7 @@ static func parse(text: String) -> Dictionary:
 	var kv := {"General": {}, "Metadata": {}, "Difficulty": {}}
 	var timing: Array = []    # [time_ms, beat_length, uninherited]
 	var objects: Array = []   # [time_ms, x, y, type]
+	var background := ""
 	for raw in text.split("\n"):
 		var line := raw.strip_edges()
 		if line == "" or line.begins_with("//"):
@@ -18,6 +19,10 @@ static func parse(text: String) -> Dictionary:
 			var idx := line.find(":")
 			if idx > 0:
 				kv[section][line.substr(0, idx).strip_edges()] = line.substr(idx + 1).strip_edges()
+		elif section == "Events":
+			var e := line.split(",")
+			if background == "" and e.size() >= 3 and (e[0] == "0" or e[0] == "Background") and e[1].strip_edges() == "0":
+				background = e[2].strip_edges().trim_prefix("\"").trim_suffix("\"")
 		elif section == "TimingPoints":
 			var p := line.split(",")
 			if p.size() >= 2 and p[0].is_valid_float() and p[1].is_valid_float():
@@ -41,6 +46,11 @@ static func parse(text: String) -> Dictionary:
 		"creator": String(m.get("Creator", "")),
 		"version": String(m.get("Version", "")),
 		"set_id": String(m.get("BeatmapSetID", "")),
+		"title_unicode": String(m.get("TitleUnicode", "")),
+		"artist_unicode": String(m.get("ArtistUnicode", "")),
+		"source": String(m.get("Source", "")),
+		"tags": String(m.get("Tags", "")),
+		"background": background,
 		"od": String(d.get("OverallDifficulty", "5")).to_float(),
 		"timing": timing,
 		"objects": objects,
@@ -117,5 +127,20 @@ static func read_osz(zip_path: String) -> Dictionary:
 		zr.close()
 		return {"error": "no audio in archive"}
 	var bytes := zr.read_file(audio_name)
+	# Cover: the [Events] background, else the largest image in the archive.
+	var cover_name := ""
+	var bg := String(best["background"]).to_lower()
+	var biggest_img := 0
+	for f in files:
+		var lf := f.to_lower()
+		if bg != "" and lf == bg:
+			cover_name = f
+			break
+		if lf.ends_with(".jpg") or lf.ends_with(".jpeg") or lf.ends_with(".png"):
+			var n := zr.read_file(f).size()
+			if n > biggest_img:
+				biggest_img = n
+				cover_name = f
+	var cover := zr.read_file(cover_name) if cover_name != "" else PackedByteArray()
 	zr.close()
-	return {"osu": best, "audio_name": audio_name, "audio_bytes": bytes}
+	return {"osu": best, "audio_name": audio_name, "audio_bytes": bytes, "cover_name": cover_name, "cover_bytes": cover}
