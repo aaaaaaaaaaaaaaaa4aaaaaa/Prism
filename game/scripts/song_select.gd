@@ -29,6 +29,7 @@ var _fav_btn: Button
 var _ranked_chip: Button
 var _nf_chip: Button
 var _speed_chip: Button
+var _ctrl_chip: Button
 var _tab_details: Button
 var _tab_scores: Button
 var _tab_body: VBoxContainer
@@ -162,7 +163,7 @@ func _build_inspector() -> Control:
 		_ranked_chip.text = "RANKED" if on else "CASUAL")
 	_ranked_chip.text = "RANKED" if _ranked_chip.button_pressed else "CASUAL"
 	mods.add_child(_ranked_chip)
-	_nf_chip = UI.chip("NF  No Fail", bool(Settings.get_value("play/no_fail")), P.GOLD)
+	_nf_chip = UI.chip("NF", bool(Settings.get_value("play/no_fail")), P.GOLD)
 	_nf_chip.toggled.connect(func(on: bool) -> void: Settings.set_value("play/no_fail", on))
 	mods.add_child(_nf_chip)
 	_speed_chip = UI.chip("", true, P.MAGENTA)
@@ -170,11 +171,13 @@ func _build_inspector() -> Control:
 	_speed_chip.pressed.connect(_cycle_speed)
 	mods.add_child(_speed_chip)
 	_update_speed_chip()
-	mods.add_child(UI.spacer())
-	var approach := UI.label("", 14, P.STEEL)
-	approach.name = "ApproachLabel"
-	approach.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	mods.add_child(approach)
+	_ctrl_chip = UI.chip("", true, Color("a54bff"))
+	_ctrl_chip.toggle_mode = false
+	_ctrl_chip.pressed.connect(func() -> void:
+		Settings.set_value("controls/mode", (Settings.control_mode() + 1) % Settings.CONTROL_SHORT.size())
+		_update_ctrl_chip())
+	mods.add_child(_ctrl_chip)
+	_update_ctrl_chip()
 
 	var play_row := HBoxContainer.new()
 	play_row.add_theme_constant_override("separation", 10)
@@ -383,7 +386,7 @@ func _make_card(r: Dictionary) -> Control:
 	row.add_theme_constant_override("separation", 14)
 	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	b.add_child(row)
-	var cov := UI.cover(r["key"], float(r["max"]), 72)
+	var cov := UI.song_cover(first, 72)
 	cov.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	row.add_child(cov)
 	var v := VBoxContainer.new()
@@ -396,7 +399,8 @@ func _make_card(r: Dictionary) -> Control:
 	t.clip_text = true
 	t.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	v.add_child(t)
-	var m := UI.label("Mapped by %s  ·  %s" % [first["creator"], first["source_tag"]], 14, P.ICE.darkened(0.25))
+	var tag: String = first["genre"] if String(first["genre"]) != "" else first["source_tag"]
+	var m := UI.label("Mapped by %s  ·  %s" % [first["creator"], tag], 14, P.ICE.darkened(0.25))
 	m.clip_text = true
 	v.add_child(m)
 	var srow := HBoxContainer.new()
@@ -465,11 +469,18 @@ func _select(song: Dictionary, restart_preview: bool) -> void:
 	SongLibrary.select_id(song["id"])
 	for c in _cover_slot.get_children():
 		c.queue_free()
-	var cov := UI.cover(song["set_key"], float(song["difficulty"]), 132)
+	var cov := UI.song_cover(song, 132)
 	_cover_slot.add_child(cov)
 	_title.text = song["title"]
 	_artist.text = song["artist"]
-	_mapper.text = "Mapped by %s  ·  %s" % [song["creator"], song["source_tag"]]
+	var extra: PackedStringArray = []
+	for k in ["genre", "song_source"]:
+		if String(song.get(k, "")) != "":
+			extra.append(song[k])
+	extra.append(song["source_tag"])
+	_mapper.text = "Mapped by %s  ·  %s" % [song["creator"], "  ·  ".join(extra)]
+	var uni := String(song.get("title_unicode", ""))
+	_title.tooltip_text = uni
 	var stars := float(song["difficulty"])
 	var col := UI.difficulty_color(stars)
 	_diff_label.text = "< %s >" % song["version"]
@@ -634,6 +645,10 @@ func _update_speed_chip() -> void:
 	_speed_chip.add_theme_color_override("font_color", P.ICE if on else P.STEEL)
 
 
+func _update_ctrl_chip() -> void:
+	_ctrl_chip.text = "CTRL: " + Settings.CONTROL_SHORT[clampi(Settings.control_mode(), 0, Settings.CONTROL_SHORT.size() - 1)]
+
+
 func _toggle_fav() -> void:
 	if _current.is_empty():
 		return
@@ -658,6 +673,7 @@ func _play() -> void:
 		"ranked": bool(Settings.get_value("play/ranked")),
 		"no_fail": bool(Settings.get_value("play/no_fail")),
 		"speed": _speed(),
+		"control_mode": Settings.control_mode(),
 	})
 
 

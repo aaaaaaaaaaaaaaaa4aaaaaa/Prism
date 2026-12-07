@@ -934,5 +934,7 @@
     }
   ],
   "source": "Bundled",
-  "audio": "../starter_track/audio.ogg"
+  "audio": "../starter_track/audio.ogg",
+  "cover": "../starter_track/cover.jpg",
+  "genre": "Electronic"
 }

@@ -20,7 +20,8 @@ density) and BPM/offset from its [TimingPoints]; the 3x3 positions are still
 generated fresh by the pattern engine below.
 
 Every track gets two difficulties (Normal + Hard), audio normalised to
--14 LUFS with ffmpeg loudnorm, and game/beatmaps/manifest.json indexes all maps.
+-14 LUFS with ffmpeg loudnorm, a cover.jpg (the song's artwork, or a procedural
+neon cover when it has none), and game/beatmaps/manifest.json indexes all maps.
 
 Output: <out>/<slug>_<diff>/map.json + audio.ogg, <out>/manifest.json
 
@@ -392,6 +393,18 @@ DIFFICULTIES = [  # (name, min gap in beats, min gap seconds, max notes/sec)
 ]
 
 
+def cover_bytes(item: dict, set_key: str) -> bytes:
+    """Extracted artwork (already optimised by fetch_songs.py), else a procedural neon cover."""
+    from covers import optimize_cover, procedural_cover
+
+    path = item.get("cover_file")
+    if path and Path(path).exists():
+        jpg = optimize_cover(Path(path).read_bytes())
+        if jpg:
+            return jpg
+    return procedural_cover(set_key)
+
+
 def write_index(out: Path) -> list[dict]:
     """game/beatmaps/manifest.json: one line per playable map, used to dedupe runs."""
     rows = []
@@ -403,7 +416,7 @@ def write_index(out: Path) -> list[dict]:
         rows.append({"id": mp.parent.name, "set_key": m.get("set_key", mp.parent.name),
                      "title": m.get("title"), "artist": m.get("artist"), "version": m.get("version", ""),
                      "difficulty": m.get("difficulty"), "bpm": m.get("bpm"), "notes": len(m.get("notes", [])),
-                     "source": m.get("source", "")})
+                     "genre": m.get("genre", ""), "cover": m.get("cover", ""), "source": m.get("source", "")})
     (out / "manifest.json").write_text(json.dumps(rows, indent=2, ensure_ascii=False))
     return rows
 
@@ -475,13 +488,19 @@ def main(argv: list[str] | None = None) -> int:
                                      creator=item.get("creator") or "Prism Auto-Mapper", set_key=set_key)
                     if item.get("license"):
                         data["license"] = item["license"]
+                    for k in ("genre", "artist_unicode", "title_unicode", "song_source", "tags"):
+                        if item.get(k):
+                            data[k] = item[k]
                     dest = out / f"{set_key}_{name.lower()}"
                     dest.mkdir(parents=True, exist_ok=True)
                     written.append(dest)
                     if d_i == 0:
                         (dest / "audio.ogg").write_bytes(ogg.read_bytes())
-                    else:  # difficulties share one audio file to keep the APK small
+                        (dest / "cover.jpg").write_bytes(cover_bytes(item, set_key))
+                        data["cover"] = "cover.jpg"
+                    else:  # difficulties share one audio file + cover to keep the APK small
                         data["audio"] = f"../{written[0].name}/audio.ogg"
+                        data["cover"] = f"../{written[0].name}/cover.jpg"
                     (dest / "map.json").write_text(json.dumps(data, indent=2, ensure_ascii=False))
                     print(f"[generate_maps] OK  {dest.name}: {data['note_count']} notes, {data['bpm']} BPM, "
                           f"{data['difficulty']} stars ({mode})")

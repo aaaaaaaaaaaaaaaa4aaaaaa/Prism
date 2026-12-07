@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Procedurally render the Prism launcher icons.
 
-Electric Cyan 3x3 perspective grid tunnel + Hyper Magenta prism core on
-Abyssal Obsidian. Writes:
+A thin split prism (Hyper Magenta left, Electric Cyan right, Solar Gold apex)
+on Abyssal Obsidian. Writes:
 
   game/icons/icon.png            256x256  (Godot project icon)
   game/icons/icon_192.png        192x192  (Android legacy launcher icon)
@@ -88,76 +88,45 @@ def point_in_poly(xs, ys, pts):
 
 
 def draw_foreground(size: int, scale: float = 1.0) -> Canvas:
-    """Tunnel + prism, centred, occupying `scale` of the canvas' safe area."""
+    """Minimal split prism: thin triangle outline, magenta left / cyan right
+    with a Solar Gold apex, and a vertical centre line that splits the colours."""
     c = Canvas(size)
-    cx = cy = size / 2
-    s = size * 0.30 * scale          # half-size of the front square
-    back = s * 0.28                  # half-size of the far square
-    w = max(1.2, size * 0.008 * scale)
-    g = size * 0.012 * scale
+    cx = size / 2
+    half_w = size * 0.30 * scale
+    h = half_w * 1.0                      # triangle height ~= half width * 1.0 (as in the brand art)
+    apex = (cx, size / 2 - h * 0.62)
+    base_y = size / 2 + h * 0.62
+    left, right = (cx - half_w, base_y), (cx + half_w, base_y)
+    w = max(1.4, size * 0.011 * scale)
+    g = size * 0.006 * scale
+    GOLD_SPLIT = 0.20                     # fraction of an edge (from the apex) drawn in gold
 
-    def sq(h):
-        return [(cx - h, cy - h), (cx + h, cy - h), (cx + h, cy + h), (cx - h, cy + h)]
+    def lerp(a, b, t):
+        return (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)
 
-    front, far = sq(s), sq(back)
-    # Intermediate depth rings (perspective spacing)
-    for k, depth in enumerate([0.62, 0.42]):
-        h = back + (s - back) * depth
-        r = sq(h)
-        for i in range(4):
-            c.add_glow_line(r[i], r[(i + 1) % 4], CYAN, w * 0.7, g * 0.6, 0.45 - 0.12 * k)
-    # Far square
-    for i in range(4):
-        c.add_glow_line(far[i], far[(i + 1) % 4], CYAN, w * 0.8, g * 0.6, 0.55)
-    # Rails: front grid division points converge to matching far points
-    for t in (0.0, 1 / 3, 2 / 3, 1.0):
-        fx = cx - s + 2 * s * t
-        bx = cx - back + 2 * back * t
-        c.add_glow_line((fx, cy - s), (bx, cy - back), CYAN, w * 0.7, g * 0.6, 0.5)
-        c.add_glow_line((fx, cy + s), (bx, cy + back), CYAN, w * 0.7, g * 0.6, 0.5)
-        fy = cy - s + 2 * s * t
-        by = cy - back + 2 * back * t
-        c.add_glow_line((cx - s, fy), (cx - back, by), CYAN, w * 0.7, g * 0.6, 0.5)
-        c.add_glow_line((cx + s, fy), (cx + back, by), CYAN, w * 0.7, g * 0.6, 0.5)
-    # Front 3x3 grid
-    for i in range(4):
-        c.add_glow_line(front[i], front[(i + 1) % 4], CYAN, w * 1.6, g, 1.0)
-    for t in (1 / 3, 2 / 3):
-        x = cx - s + 2 * s * t
-        y = cy - s + 2 * s * t
-        c.add_glow_line((x, cy - s), (x, cy + s), CYAN, w * 1.1, g * 0.8, 0.85)
-        c.add_glow_line((cx - s, y), (cx + s, y), CYAN, w * 1.1, g * 0.8, 0.85)
-
-    # Magenta prism core (triangular prism seen slightly from the side)
-    p = s * 0.42
-    apex = (cx, cy - p * 1.05)
-    left = (cx - p * 0.95, cy + p * 0.7)
-    right = (cx + p * 0.95, cy + p * 0.7)
-    ridge = (cx + p * 0.18, cy + p * 0.7)
-    # Soft magenta bloom behind the prism
-    r = np.hypot(c.xs - cx, c.ys - cy)
-    bloom = np.exp(-(r / (p * 1.3)) ** 2) * 0.55
-    c.rgb += bloom[..., None] * MAGENTA[None, None, :]
-    c.a = np.clip(c.a + bloom, 0, 1)
-    dark = MAGENTA * 0.35
-    c.fill_polygon([apex, left, ridge], MAGENTA * 1.0, dark)
-    c.fill_polygon([apex, ridge, right], MAGENTA * 0.75, MAGENTA * 0.2)
-    ew = w * 1.4
-    for a_, b_ in ((apex, left), (apex, right), (left, right), (apex, ridge)):
-        c.add_glow_line(a_, b_, MAGENTA + 0.25, ew, g * 0.7, 1.0)
-    # Tiny gold glint at the apex (the cursor)
-    d = np.hypot(c.xs - apex[0], c.ys - apex[1])
-    glint = np.exp(-(d / (size * 0.012 * scale)) ** 2)
-    c.rgb += glint[..., None] * GOLD[None, None, :]
-    c.a = np.clip(c.a + glint, 0, 1)
+    # Outer edges
+    c.add_glow_line(apex, lerp(apex, left, GOLD_SPLIT), GOLD, w, g, 1.0)
+    c.add_glow_line(lerp(apex, left, GOLD_SPLIT), left, MAGENTA, w, g, 1.0)
+    c.add_glow_line(apex, lerp(apex, right, GOLD_SPLIT), GOLD, w, g, 1.0)
+    c.add_glow_line(lerp(apex, right, GOLD_SPLIT), right, CYAN, w, g, 1.0)
+    # Base
+    mid = (cx, base_y)
+    c.add_glow_line(left, mid, MAGENTA, w, g, 1.0)
+    c.add_glow_line(mid, right, CYAN, w, g, 1.0)
+    # Centre line: gold at the top, then a magenta/cyan pair
+    split = lerp(apex, mid, 0.26)
+    c.add_glow_line(apex, split, GOLD, w, g, 1.0)
+    off = w * 0.55
+    c.add_glow_line((cx - off, split[1]), (cx - off, base_y), MAGENTA, w * 0.9, g, 1.0)
+    c.add_glow_line((cx + off, split[1]), (cx + off, base_y), CYAN, w * 0.9, g, 1.0)
     return c
 
 
 def background(size: int) -> np.ndarray:
     xs, ys = _grid(size)
     cx = cy = size / 2
-    r = np.hypot(xs - cx, ys - cy) / (size * 0.7)
-    t = np.clip(1 - r, 0, 1)[..., None] ** 1.5
+    r = np.hypot(xs - cx, ys - cy) / (size * 0.75)
+    t = np.clip(1 - r, 0, 1)[..., None] ** 2.0 * 0.35
     img = VOID[None, None, :] * (1 - t) + PANEL[None, None, :] * t
     return img
 
@@ -193,8 +162,8 @@ def main() -> None:
     def render(size, fn):
         return fn(size * ss).resize((size, size), Image.LANCZOS)
 
-    render(256, lambda n: composite(n, 1.25, True)).save(OUT / "icon.png")
-    render(192, lambda n: composite(n, 1.25, True)).save(OUT / "icon_192.png")
+    render(256, lambda n: composite(n, 1.3, True)).save(OUT / "icon.png")
+    render(192, lambda n: composite(n, 1.3, True)).save(OUT / "icon_192.png")
 
     def fg(n):
         c = draw_foreground(n, 0.92)  # keep inside the adaptive-icon safe zone

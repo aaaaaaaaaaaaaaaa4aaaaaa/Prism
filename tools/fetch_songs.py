@@ -3,10 +3,13 @@
 
 Primary source: public osu! beatmap mirrors (NeriNyan, then Nekoha, then
 catboy.best and osu.direct as extra fallbacks). Ranked and loved beatmap sets
-that match the query are downloaded as .osz archives in memory. Only the audio
-and the hardest standard .osu difficulty are kept. The .osu file carries the
-exact Title, Artist, BPM and human-mapped timing that generate_maps.py uses.
-Backgrounds, videos and the archive itself are never written to disk.
+for each genre (Nightcore, Camellia, Breakcore, Speedcore, DnB, Hardstyle,
+Frenchcore, Anime Openings, Vocaloid, Touhou Remix, J-Core, Chiptune,
+Electronic, Dubstep) are downloaded as .osz archives in memory, cycling across
+genres so a pack stays balanced. Only the audio, the hardest standard .osu
+difficulty (exact Title/Unicode titles, Artist, mapper, Source, Tags, BPM and
+human-mapped timing) and the [Events] background (resized to a 512 px JPEG
+cover) are kept. Videos and the archive itself are never written to disk.
 
 Fallback source: the Internet Archive advanced-search API. It only takes
 openly licensed electronic, chiptune and netlabel audio, and checks the BPM
@@ -19,7 +22,8 @@ for generate_maps.py.
 
 Examples:
   python tools/fetch_songs.py
-  python tools/fetch_songs.py --query "nightcore,camellia,breakcore" --limit 15 --min-bpm 150
+  python tools/fetch_songs.py --genres "nightcore,camellia,breakcore,dnb" --limit 30 --min-bpm 150
+  python tools/fetch_songs.py --query "kobaryo" --genres "j-core" --max-bpm 260
   python tools/fetch_songs.py --source archive --query chiptune
 
 Only download music you have the right to use; keep such builds personal.
@@ -138,6 +142,8 @@ class Mirror:
         self.failures = 0
 
     def search(self, query: str, amount: int, page: int) -> list[dict]:
+        if self.failures >= 2:   # mirror looks down; stop asking it
+            return []
         data = get_json(self.search_url, self.params_fn(query, amount, page))
         if data is None:
             self.failures += 1
@@ -197,28 +203,60 @@ def download_osz(set_id: int, mirrors: list[Mirror]) -> bytes | None:
     return None
 
 
-def fetch_from_mirrors(tags, args, index, out_dir, manifest) -> None:
+GENRES = {  # display name -> osu! mirror search text
+    "Nightcore": "nightcore",
+    "Camellia": "camellia",
+    "Breakcore": "breakcore",
+    "Speedcore": "speedcore",
+    "DnB": "drum and bass",
+    "Hardstyle": "hardstyle",
+    "Frenchcore": "frenchcore",
+    "Anime Openings": "tv size",
+    "Vocaloid": "vocaloid",
+    "Touhou Remix": "touhou",
+    "J-Core": "j-core",
+    "Chiptune": "chiptune",
+    "Electronic": "electronic",
+    "Dubstep": "dubstep",
+}
+MAX_PER_MAPPER = 2   # keeps one prolific mapper (or one song series) from filling the pack
+
+
+def save_cover(raw: bytes | None, dest: Path) -> bool:
+    if not raw:
+        return False
+    try:
+        from covers import optimize_cover
+    except ImportError:
+        return False
+    jpg = optimize_cover(raw)
+    if not jpg:
+        return False
+    dest.write_bytes(jpg)
+    return True
+
+
+def fetch_from_mirrors(genres, args, index, out_dir, manifest) -> None:
+    """genres: list of (name, query). Cycles across genres, most-played first."""
     seen = {e["set_id"] for e in manifest if "set_id" in e}
-    pools: list[list[dict]] = []
-    working = [m for m in MIRRORS]
-    for tag in tags:
+    pools: list[tuple[str, list[dict]]] = []
+    for name, query in genres:
         found: list[dict] = []
-        for m in working:
+        for m in MIRRORS:
             for page in range(2):
-                found += m.search(tag, 50, page)
+                found += m.search(query, 50, page)
             if found:
                 break
-        pools.append(found)
-    # Round-robin through the tags for variety, most-played first.
-    for pool in pools:
-        pool.sort(key=lambda s: -s["plays"])
-    order: list[dict] = []
-    while any(pools):
-        for pool in pools:
+        found.sort(key=lambda s: -s["plays"])
+        pools.append((name, found))
+    order: list[tuple[str, dict]] = []
+    while any(p for _, p in pools):
+        for name, pool in pools:
             if pool:
-                order.append(pool.pop(0))
+                order.append((name, pool.pop(0)))
 
-    for s in order:
+    per_mapper: dict[str, int] = {}
+    for genre, s in order:
         if len(manifest) >= args.limit:
             return
         sid = s["set_id"]
@@ -230,17 +268,20 @@ def fetch_from_mirrors(tags, args, index, out_dir, manifest) -> None:
         std = [d for d in s["diffs"] if d["mode"] == 0] or s["diffs"]
         if s["diffs"] and not std:
             continue
-        if s["bpm"] and s["bpm"] < args.min_bpm:
+        if s["bpm"] and not (args.min_bpm <= s["bpm"] <= args.max_bpm):
             continue
         if s["length"] and not (MIN_LEN <= s["length"] <= MAX_LEN):
+            continue
+        mapper = s["creator"].lower()
+        if per_mapper.get(mapper, 0) >= MAX_PER_MAPPER:
             continue
         key = f"osu_{sid}"
         if key in index and all((out_dir / index[key][f]).exists() for f in ("audio", "osu")):
             entry = dict(index[key])
-            log(f"  = cached  {entry['artist']} - {entry['title']}")
+            log(f"  = cached  [{genre}] {entry['artist']} - {entry['title']}")
         else:
             hardest = max(std, key=lambda d: d["stars"])["version"] if std else None
-            data = download_osz(sid, working)
+            data = download_osz(sid, MIRRORS)
             if data is None:
                 continue
             try:
@@ -255,20 +296,28 @@ def fetch_from_mirrors(tags, args, index, out_dir, manifest) -> None:
                 continue
             osu = got["osu"]
             bpm, offset = main_bpm(osu)
-            if bpm < args.min_bpm:
-                log(f"  - skip set {sid}: {bpm:.0f} BPM < {args.min_bpm}")
+            if not (args.min_bpm <= bpm <= args.max_bpm):
+                log(f"  - skip set {sid}: {bpm:.0f} BPM outside {args.min_bpm:.0f}-{args.max_bpm:.0f}")
                 continue
             ext = Path(got["audio_name"]).suffix.lower() or ".mp3"
             (out_dir / f"{key}{ext}").write_bytes(got["audio_bytes"])
             (out_dir / f"{key}.osu").write_text(got["osu_raw"] or "", encoding="utf-8")
+            has_cover = save_cover(got.get("cover_bytes"), out_dir / f"{key}.jpg")
             entry = {
-                "audio": f"{key}{ext}", "osu": f"{key}.osu", "set_id": sid,
+                "audio": f"{key}{ext}", "osu": f"{key}.osu", "set_id": sid, "genre": genre,
                 "artist": osu["artist"] or s["artist"], "title": osu["title"] or s["title"],
+                "artist_unicode": osu.get("artist_unicode", ""), "title_unicode": osu.get("title_unicode", ""),
                 "creator": osu["creator"] or s["creator"], "version": osu["version"],
+                "song_source": osu.get("source", ""), "tags": osu.get("tags", "")[:300],
                 "bpm": bpm, "offset_ms": offset, "source": f"osu! beatmapset {sid}",
             }
+            if has_cover:
+                entry["cover"] = f"{key}.jpg"
             index[key] = entry
-            log(f"  + {entry['artist']} - {entry['title']} [{entry['version']}] {bpm:.0f} BPM")
+            log(f"  + [{genre}] {entry['artist']} - {entry['title']} [{entry['version']}] {bpm:.0f} BPM"
+                f"{' + cover' if has_cover else ''}")
+        per_mapper[mapper] = per_mapper.get(mapper, 0) + 1
+        entry.setdefault("genre", genre)
         manifest.append(entry)
 
 
@@ -289,8 +338,8 @@ def estimate_bpm(path: Path) -> float:
         return 0.0
 
 
-def fetch_from_archive(tags, args, index, out_dir, manifest) -> None:
-    text = " OR ".join(f'"{t}"' for t in tags)
+def fetch_from_archive(genres, args, index, out_dir, manifest) -> None:
+    text = " OR ".join(f'"{q}"' for _, q in genres)
     q = f"mediatype:(audio) AND {ARCHIVE_SUBJECTS}" + (f" AND ({text} OR {ARCHIVE_SUBJECTS})" if text else "")
     params = [("q", q), ("fl[]", "identifier"), ("fl[]", "title"), ("fl[]", "creator"),
               ("fl[]", "licenseurl"), ("sort[]", "downloads desc"), ("rows", "60"), ("page", "1"), ("output", "json")]
@@ -335,7 +384,9 @@ def fetch_from_archive(tags, args, index, out_dir, manifest) -> None:
             dest.unlink(missing_ok=True)
             continue
         bpm = estimate_bpm(dest)
-        if bpm and bpm < args.min_bpm and not (bpm < 95 and bpm * 2 >= args.min_bpm):
+        if bpm and bpm < 95 and bpm * 2 <= args.max_bpm:
+            bpm *= 2
+        if bpm and not (args.min_bpm <= bpm <= args.max_bpm):
             log(f"  - skip {ident}: ~{bpm:.0f} BPM")
             dest.unlink(missing_ok=True)
             continue
@@ -345,7 +396,14 @@ def fetch_from_archive(tags, args, index, out_dir, manifest) -> None:
             creator = creator[0] if creator else ""
         entry = {"audio": dest.name, "artist": str(f.get("artist") or creator or "Unknown Artist")[:80],
                  "title": str(title)[:100], "creator": "Internet Archive",
-                 "source": f"https://archive.org/details/{ident}", "license": doc.get("licenseurl")}
+                 "source": f"https://archive.org/details/{ident}", "license": doc.get("licenseurl"),
+                 "genre": "Open Electronic"}
+        try:  # item thumbnail as cover art
+            r = requests.get(f"https://archive.org/services/img/{quote(ident)}", headers=UA, timeout=30)
+            if r.status_code == 200 and save_cover(r.content, out_dir / f"{key}.jpg"):
+                entry["cover"] = f"{key}.jpg"
+        except requests.RequestException:
+            pass
         index[key] = entry
         manifest.append(entry)
         log(f"  + {entry['artist']} - {entry['title']} (archive.org, ~{bpm:.0f} BPM)")
@@ -355,14 +413,26 @@ def fetch_from_archive(tags, args, index, out_dir, manifest) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--query", "-q", default="nightcore", help='comma-separated tags, e.g. "nightcore,camellia,breakcore"')
-    ap.add_argument("--limit", "-n", type=int, default=15, help="max songs (default 15)")
+    ap.add_argument("--genres", "-g", default=",".join(GENRES),
+                    help="comma-separated genres to cycle through (default: all of %s)" % ", ".join(GENRES))
+    ap.add_argument("--query", "-q", default="", help="extra comma-separated search terms, mixed in with the genres")
+    ap.add_argument("--limit", "-n", type=int, default=30, help="max songs (default 30)")
     ap.add_argument("--min-bpm", type=float, default=140, help="skip slower songs (default 140)")
+    ap.add_argument("--max-bpm", type=float, default=300, help="skip faster songs (default 300)")
     ap.add_argument("--out", "-o", default="build/downloads", help="download + cache folder")
     ap.add_argument("--source", choices=["auto", "osu", "archive"], default="auto")
     args = ap.parse_args(argv)
 
-    tags = [t.strip() for t in args.query.split(",") if t.strip()] or ["nightcore"]
+    lookup = {k.lower(): (k, v) for k, v in GENRES.items()}
+    genres: list[tuple[str, str]] = []
+    for q in [t.strip() for t in args.query.split(",") if t.strip()]:
+        genres.append(lookup.get(q.lower(), (q.title(), q)))
+    for g in [t.strip() for t in args.genres.split(",") if t.strip()]:
+        item = lookup.get(g.lower(), (g.title(), g.lower()))
+        if item not in genres:
+            genres.append(item)
+    if not genres:
+        genres = [("Nightcore", "nightcore")]
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
     index_path = out_dir / "index.json"
@@ -374,11 +444,11 @@ def main(argv: list[str] | None = None) -> int:
     start = time.monotonic()
 
     if args.source in ("auto", "osu"):
-        log(f"osu! mirrors: tags={tags} min_bpm={args.min_bpm} limit={args.limit}")
-        fetch_from_mirrors(tags, args, index, out_dir, manifest)
+        log(f"osu! mirrors: genres={[g for g, _ in genres]} bpm={args.min_bpm:.0f}-{args.max_bpm:.0f} limit={args.limit}")
+        fetch_from_mirrors(genres, args, index, out_dir, manifest)
     if args.source == "archive" or (args.source == "auto" and len(manifest) < args.limit):
         log(f"Internet Archive fallback ({len(manifest)}/{args.limit} so far)")
-        fetch_from_archive(tags, args, index, out_dir, manifest)
+        fetch_from_archive(genres, args, index, out_dir, manifest)
 
     # Paths in the manifest are absolute-ish (relative to cwd) for generate_maps.py.
     out = []
@@ -387,6 +457,8 @@ def main(argv: list[str] | None = None) -> int:
         e["file"] = str(out_dir / e["audio"])
         if e.get("osu"):
             e["osu_file"] = str(out_dir / e["osu"])
+        if e.get("cover") and (out_dir / e["cover"]).exists():
+            e["cover_file"] = str(out_dir / e["cover"])
         out.append(e)
     (out_dir / "manifest.json").write_text(json.dumps(out, indent=2, ensure_ascii=False))
     index_path.write_text(json.dumps(index, indent=2, ensure_ascii=False))

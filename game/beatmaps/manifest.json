@@ -8,6 +8,8 @@
     "difficulty": 4.8,
     "bpm": 140.0,
     "notes": 254,
+    "genre": "Electronic",
+    "cover": "cover.jpg",
     "source": "Bundled"
   },
   {
@@ -19,6 +21,8 @@
     "difficulty": 3.6,
     "bpm": 140.0,
     "notes": 184,
+    "genre": "Electronic",
+    "cover": "../starter_track/cover.jpg",
     "source": "Bundled"
   }
 ]

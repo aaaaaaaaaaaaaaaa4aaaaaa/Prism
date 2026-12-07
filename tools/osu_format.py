@@ -10,6 +10,7 @@ import re
 import zipfile
 
 AUDIO_EXTS = (".mp3", ".ogg")
+IMAGE_EXTS = (".jpg", ".jpeg", ".png")
 
 
 def parse_osu(text: str) -> dict:
@@ -19,6 +20,7 @@ def parse_osu(text: str) -> dict:
     diff: dict[str, str] = {}
     timing: list[tuple[float, float, bool]] = []      # (time_ms, beat_length, uninherited)
     objects: list[tuple[float, int, int, int]] = []   # (time_ms, x, y, type)
+    background = ""
     for raw in text.splitlines():
         line = raw.strip()
         if not line or line.startswith("//"):
@@ -30,6 +32,11 @@ def parse_osu(text: str) -> dict:
             if ":" in line:
                 k, v = line.split(":", 1)
                 {"General": general, "Metadata": meta, "Difficulty": diff}[section][k.strip()] = v.strip()
+        elif section == "Events":
+            # Background line: 0,0,"bg.jpg",0,0  (video lines start with "Video" or "1")
+            parts = [p.strip() for p in line.split(",")]
+            if not background and len(parts) >= 3 and parts[0] in ("0", "Background") and parts[1] == "0":
+                background = parts[2].strip('"')
         elif section == "TimingPoints":
             parts = line.split(",")
             if len(parts) < 2:
@@ -57,6 +64,11 @@ def parse_osu(text: str) -> dict:
         "preview_ms": int(float(general.get("PreviewTime", "-1") or -1)),
         "title": meta.get("Title", "") or meta.get("TitleUnicode", ""),
         "artist": meta.get("Artist", "") or meta.get("ArtistUnicode", ""),
+        "title_unicode": meta.get("TitleUnicode", ""),
+        "artist_unicode": meta.get("ArtistUnicode", ""),
+        "source": meta.get("Source", ""),
+        "tags": meta.get("Tags", ""),
+        "background": background,
         "creator": meta.get("Creator", ""),
         "version": meta.get("Version", ""),
         "set_id": meta.get("BeatmapSetID", ""),
@@ -137,8 +149,18 @@ def read_osz(data: bytes, prefer_version: str | None = None) -> dict:
         if not cands:
             raise ValueError("no audio file inside archive")
         real = max(cands, key=lambda n: zf.getinfo(n).file_size)
-    return {"osu": chosen, "osu_text": None, "audio_name": real, "audio_bytes": zf.read(real),
-            "osu_raw": _raw_for(zf, names, chosen)}
+    # Cover art: the difficulty's [Events] background, else the largest image in the archive.
+    cover_name = None
+    bg = chosen.get("background", "")
+    if bg:
+        cover_name = lookup.get(bg.lower()) or lookup.get(bg.replace("\\", "/").lower())
+    if cover_name is None:
+        imgs = [n for n in names if n.lower().endswith(IMAGE_EXTS)]
+        if imgs:
+            cover_name = max(imgs, key=lambda n: zf.getinfo(n).file_size)
+    return {"osu": chosen, "audio_name": real, "audio_bytes": zf.read(real),
+            "osu_raw": _raw_for(zf, names, chosen),
+            "cover_name": cover_name, "cover_bytes": zf.read(cover_name) if cover_name else None}
 
 
 def _raw_for(zf: zipfile.ZipFile, names: list[str], chosen: dict) -> str:

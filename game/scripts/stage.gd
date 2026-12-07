@@ -8,6 +8,7 @@ signal stats_changed(stats: Dictionary)
 
 const P = preload("res://scripts/palette.gd")
 const TrailScript = preload("res://scripts/cursor_trail.gd")
+const Skins = preload("res://scripts/skins.gd")
 const Rank = preload("res://scripts/RankCalculator.gd")
 
 const SPAWN_Z := -40.0
@@ -24,11 +25,16 @@ var tunnel_mat: ShaderMaterial
 var grid_mat: ShaderMaterial
 var backdrop_mat: ShaderMaterial
 var cursor_mesh: MeshInstance3D
-var trail: MeshInstance3D
+var trail  # cursor_trail.gd (MeshInstance3D)
 var cursor := Vector2.ZERO
 
 var _note_quad: QuadMesh
 var _note_material: ShaderMaterial
+var _note_image_material: ShaderMaterial
+var _active_note_material: ShaderMaterial
+var _cursor_material: ShaderMaterial
+var _cursor_image_material: ShaderMaterial
+var _cover: Texture2D = null
 var _pool: Array[MeshInstance3D] = []
 var _bursts: Array[CPUParticles3D] = []
 var _burst_i := 0
@@ -36,7 +42,7 @@ var _hit_flash := 0.0
 var _miss_flash := 0.0
 var _fov_kick := 0.0
 var _hit_pulse := 0.0
-var _image_path := ""
+var _image_key := ""
 
 # autopilot state
 var _ap_time := 0.0
@@ -55,7 +61,7 @@ func _ready() -> void:
 
 
 func _on_setting_changed(key: String, _v: Variant) -> void:
-	if key.begins_with("visuals/") or key.begins_with("display/"):
+	if key.begins_with("visuals/") or key.begins_with("display/") or key.begins_with("skin/"):
 		apply_visuals()
 
 
@@ -118,6 +124,9 @@ func _build() -> void:
 	_note_quad.size = Vector2(NOTE_SIZE, NOTE_SIZE)
 	_note_material = ShaderMaterial.new()
 	_note_material.shader = preload("res://shaders/note.gdshader")
+	_note_image_material = ShaderMaterial.new()
+	_note_image_material.shader = preload("res://shaders/note_image.gdshader")
+	_active_note_material = _note_material
 	for i in 32:
 		_pool.append(_new_note_mesh())
 
@@ -128,9 +137,11 @@ func _build() -> void:
 	var cq := QuadMesh.new()
 	cq.size = Vector2(0.34, 0.34)
 	cursor_mesh.mesh = cq
-	var cm := ShaderMaterial.new()
-	cm.shader = preload("res://shaders/cursor.gdshader")
-	cursor_mesh.material_override = cm
+	_cursor_material = ShaderMaterial.new()
+	_cursor_material.shader = preload("res://shaders/cursor.gdshader")
+	_cursor_image_material = ShaderMaterial.new()
+	_cursor_image_material.shader = preload("res://shaders/cursor_image.gdshader")
+	cursor_mesh.material_override = _cursor_material
 	cursor_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	cursor_mesh.position = Vector3(0, 0, 0.03)
 	add_child(cursor_mesh)
@@ -163,7 +174,7 @@ func _make_tunnel_mesh(sides: int, radius: float, z_far: float, z_near: float) -
 func _new_note_mesh() -> MeshInstance3D:
 	var m := MeshInstance3D.new()
 	m.mesh = _note_quad
-	m.material_override = _note_material
+	m.material_override = _active_note_material
 	m.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	m.visible = false
 	add_child(m)
@@ -213,25 +224,83 @@ func apply_visuals() -> void:
 	env.glow_enabled = glow > 0.01
 	env.glow_intensity = 0.9 * glow
 	tunnel.visible = bool(Settings.get_value("visuals/tunnel"))
-	trail.visible = bool(Settings.get_value("display/cursor_trail"))
+	_apply_skin()
 	for k in ["chevron", "rays", "nebula"]:
 		backdrop_mat.set_shader_parameter(k, 1.0 if bool(Settings.get_value("visuals/" + k)) else 0.0)
-	backdrop_mat.set_shader_parameter("tint", Color(
-		float(Settings.get_value("visuals/tint_r")), float(Settings.get_value("visuals/tint_g")),
-		float(Settings.get_value("visuals/tint_b")), float(Settings.get_value("visuals/tint_a"))))
+	# Image layer: the player's own background wins, else the song cover (if enabled).
+	var tint := Color(float(Settings.get_value("visuals/tint_r")), float(Settings.get_value("visuals/tint_g")),
+		float(Settings.get_value("visuals/tint_b")), float(Settings.get_value("visuals/tint_a")))
+	var tex: Texture2D = null
+	var key := ""
 	var path := String(Settings.get_value("visuals/image_path"))
-	var img_on := bool(Settings.get_value("visuals/image")) and path != ""
-	if img_on and path != _image_path:
-		var img := Image.load_from_file(path)
-		if img != null and not img.is_empty():
-			if img.get_width() > 1600:
-				img.resize(1600, int(1600.0 * img.get_height() / img.get_width()))
-			backdrop_mat.set_shader_parameter("image_tex", ImageTexture.create_from_image(img))
-			backdrop_mat.set_shader_parameter("image_size", Vector2(img.get_width(), img.get_height()))
-			_image_path = path
-		else:
-			img_on = false
-	backdrop_mat.set_shader_parameter("image_on", 1.0 if img_on else 0.0)
+	if bool(Settings.get_value("visuals/image")) and path != "":
+		tex = Skins.texture(path)
+		key = path
+	if tex == null and _cover != null and bool(Settings.get_value("visuals/cover_backdrop")):
+		tex = _cover
+		key = "cover"
+		tint = Color(1, 1, 1, 1)
+	if tex != null and key != _image_key:
+		backdrop_mat.set_shader_parameter("image_tex", tex)
+		backdrop_mat.set_shader_parameter("image_size", Vector2(tex.get_width(), tex.get_height()))
+	_image_key = key
+	backdrop_mat.set_shader_parameter("tint", tint)
+	backdrop_mat.set_shader_parameter("brightness", 1.0 - float(Settings.get_value("visuals/dim")))
+	backdrop_mat.set_shader_parameter("image_on", 1.0 if tex != null else 0.0)
+
+
+## Gameplay sets the song's cover art as an optional dimmed backdrop.
+func set_cover(tex: Texture2D) -> void:
+	_cover = tex
+	_image_key = ""
+	apply_visuals()
+
+
+func _apply_skin() -> void:
+	# Grid
+	grid_mat.set_shader_parameter("style", int(Settings.get_value("skin/grid_style")))
+	grid_mat.set_shader_parameter("line_color", Settings.color("skin/grid_color"))
+	# Notes
+	var note_style := int(Settings.get_value("skin/note_style"))
+	var note_tex: Texture2D = null
+	if note_style == 5:
+		note_tex = Skins.texture(String(Settings.get_value("skin/note_image")))
+	var mat := _note_material
+	if note_tex != null:
+		mat = _note_image_material
+		mat.set_shader_parameter("tex", note_tex)
+		mat.set_shader_parameter("tint", Color.WHITE)
+	else:
+		_note_material.set_shader_parameter("style", note_style if note_style < 5 else 0)
+		_note_material.set_shader_parameter("note_color", Settings.color("skin/note_color"))
+	if mat != _active_note_material:
+		_active_note_material = mat
+		for child in get_children():
+			if child is MeshInstance3D and child.mesh == _note_quad:
+				child.material_override = mat
+	# Cursor
+	var cur_style := int(Settings.get_value("skin/cursor_style"))
+	var cur_col := Settings.color("skin/cursor_color")
+	var cur_tex: Texture2D = null
+	if cur_style == 4:
+		cur_tex = Skins.texture(String(Settings.get_value("skin/cursor_image")))
+	if cur_tex != null:
+		_cursor_image_material.set_shader_parameter("tex", cur_tex)
+		_cursor_image_material.set_shader_parameter("tint", Color.WHITE)
+		cursor_mesh.material_override = _cursor_image_material
+	else:
+		_cursor_material.set_shader_parameter("style", cur_style if cur_style < 4 else 0)
+		_cursor_material.set_shader_parameter("core_color", cur_col)
+		_cursor_material.set_shader_parameter("rim_color", Settings.color("skin/trail_color"))
+		cursor_mesh.material_override = _cursor_material
+	var sc := float(Settings.get_value("skin/cursor_scale"))
+	cursor_mesh.scale = Vector3(sc, sc, 1.0)
+	# Trail
+	trail.visible = bool(Settings.get_value("display/cursor_trail"))
+	trail.lifetime = float(Settings.get_value("skin/trail_length"))
+	if trail.trail_material:
+		trail.trail_material.set_shader_parameter("head_color", cur_col)
+		trail.trail_material.set_shader_parameter("tail_color", Settings.color("skin/trail_color"))
 
 
 # ------------------------------------------------------------------ API for gameplay
@@ -258,10 +327,11 @@ func release_note(m: MeshInstance3D) -> void:
 	_pool.append(m)
 
 
-func place_note(m: MeshInstance3D, grid_pos: Vector2, z: float, fade: float, flash: float) -> void:
+func place_note(m: MeshInstance3D, grid_pos: Vector2, z: float, fade: float, flash: float, dir: Vector2 = Vector2.ZERO) -> void:
 	m.position = Vector3(grid_pos.x, grid_pos.y, z)
 	m.set_instance_shader_parameter("fade", fade)
 	m.set_instance_shader_parameter("flash", flash)
+	m.set_instance_shader_parameter("dir", dir)
 
 
 func hit_fx(grid_pos: Vector2) -> void:
@@ -297,7 +367,7 @@ func update_fx(delta: float, t: float, bpm: float) -> void:
 		beat_pulse = pow(1.0 - fposmod(t * bpm / 60.0, 1.0), 4.0)
 	var glow := float(Settings.get_value("display/glow"))
 	tunnel_mat.set_shader_parameter("pulse", clampf(beat_pulse * 0.55 + _hit_pulse * 0.5, 0.0, 1.0))
-	tunnel_mat.set_shader_parameter("intensity", (0.5 + beat_pulse * 0.15) * clampf(0.4 + glow * 0.6, 0.2, 1.6))
+	tunnel_mat.set_shader_parameter("intensity", (0.3 + beat_pulse * 0.12) * clampf(0.4 + glow * 0.6, 0.2, 1.6))
 	backdrop_mat.set_shader_parameter("pulse", beat_pulse)
 
 
@@ -324,9 +394,12 @@ func _process(delta: float) -> void:
 		var nxt := Vector2i(clampi(_ap_prev.x + step.x, 0, 2), clampi(_ap_prev.y + step.y, 0, 2))
 		if nxt == _ap_prev:
 			nxt = Vector2i(2 - _ap_prev.x, _ap_prev.y)
+		var npos := Vector2(nxt.x - 1, nxt.y - 1)
+		if not _ap_notes.is_empty():
+			_ap_notes[-1]["dir"] = npos - _ap_notes[-1]["pos"]
 		_ap_prev = nxt
-		_ap_notes.append({"t": _ap_next, "pos": Vector2(nxt.x - 1, nxt.y - 1), "mesh": acquire_note(),
-			"done": false, "miss": _ap_rng.randf() < 0.04})
+		_ap_notes.append({"t": _ap_next, "pos": npos, "mesh": acquire_note(),
+			"done": false, "miss": _ap_rng.randf() < 0.04, "dir": Vector2.ZERO})
 		_ap_next += beat * gap_beats
 	# Steer toward the next unjudged note.
 	var target := cursor
@@ -364,7 +437,7 @@ func _process(delta: float) -> void:
 			if n["done"]:
 				fade *= clampf(1.0 - dt * 4.0, 0.0, 1.0) * 0.6
 				remove = fade <= 0.0
-			place_note(n["mesh"], n["pos"], z, fade, 0.0)
+			place_note(n["mesh"], n["pos"], z, fade, 0.0, n["dir"])
 		if remove:
 			release_note(n["mesh"])
 			_ap_notes.remove_at(i)

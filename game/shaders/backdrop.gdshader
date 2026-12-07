@@ -14,6 +14,7 @@ uniform sampler2D image_tex : source_color, filter_linear;
 uniform vec2 image_size = vec2(1.0);
 uniform vec4 tint = vec4(1.0, 1.0, 1.0, 0.6);
 uniform float pulse = 0.0;
+uniform float brightness = 1.0;   // 1 - background dim, for image / cover layers
 uniform float speed = 1.0;
 
 float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
@@ -41,7 +42,7 @@ void fragment() {
 		float ia = image_size.x / max(image_size.y, 1.0);
 		vec2 iuv = uv - 0.5;
 		if (aspect > ia) { iuv.y *= ia / aspect; } else { iuv.x *= aspect / ia; }
-		vec3 img = texture(image_tex, iuv + 0.5).rgb * tint.rgb;
+		vec3 img = texture(image_tex, iuv + 0.5).rgb * tint.rgb * brightness;
 		col = mix(col, img, tint.a);
 	}
 	if (nebula > 0.5) {

@@ -5,6 +5,7 @@ extends Node
 signal library_changed
 
 const MapBuilder = preload("res://scripts/map_builder.gd")
+const Skins = preload("res://scripts/skins.gd")
 const ROOTS: Array[String] = ["res://beatmaps", "user://beatmaps"]
 const AUDIO_EXTS: Array[String] = ["ogg", "mp3", "wav"]
 
@@ -63,6 +64,11 @@ func read_song(folder: String) -> Dictionary:
 	if audio_path == "":
 		push_warning("Prism: no audio in " + folder)
 		return {}
+	var cover_path := ""
+	if data.has("cover"):
+		cover_path = (folder + "/" + str(data["cover"])).simplify_path()
+		if folder.begins_with("res://") and not cover_path.begins_with("res://"):
+			cover_path = "res://" + cover_path.trim_prefix("res:/")
 	var notes: Array[Dictionary] = []
 	var offset_ms := int(data.get("offset_ms", 0))
 	for n in data.get("notes", []):
@@ -89,6 +95,11 @@ func read_song(folder: String) -> Dictionary:
 		"creator": str(data.get("creator", "Prism Auto-Mapper")),
 		"set_key": str(data.get("set_key", folder_name)),
 		"source": source,
+		"cover_path": cover_path,
+		"genre": str(data.get("genre", "")),
+		"title_unicode": str(data.get("title_unicode", "")),
+		"artist_unicode": str(data.get("artist_unicode", "")),
+		"song_source": str(data.get("song_source", "")),
 		"source_tag": "Downloaded" if is_user else ("Bundled" if folder_name.begins_with("starter_track") else "Song Pack"),
 		"bpm": float(data.get("bpm", 120.0)),
 		"difficulty": float(data.get("difficulty", 1.0)),
@@ -141,6 +152,11 @@ func load_stream(song: Dictionary) -> AudioStream:
 	return null  # runtime WAV loading is not available in Godot 4.3
 
 
+## Cover art texture for a song (cached), or null to fall back to a procedural cover.
+func cover_texture(song: Dictionary) -> Texture2D:
+	return Skins.texture(String(song.get("cover_path", "")))
+
+
 func selected() -> Dictionary:
 	if songs.is_empty():
 		return {}
@@ -174,7 +190,8 @@ func has_set(set_key: String) -> bool:
 
 ## Writes a downloaded osu! difficulty into user://beatmaps as Prism maps.
 ## Returns the installed map ids (empty on failure).
-func install_osu(osu: Dictionary, audio_bytes: PackedByteArray, audio_ext: String, source: String) -> Array:
+func install_osu(osu: Dictionary, audio_bytes: PackedByteArray, audio_ext: String, source: String,
+		cover_bytes: PackedByteArray = PackedByteArray()) -> Array:
 	var set_key := MapBuilder.slugify("%s_%s" % [osu["artist"], osu["title"]])
 	var base := "user://beatmaps/" + set_key
 	var audio_dir := base + "_normal"
@@ -190,10 +207,18 @@ func install_osu(osu: Dictionary, audio_bytes: PackedByteArray, audio_ext: Strin
 	if stream != null:
 		duration = stream.get_length()
 	var maps := MapBuilder.maps_from_osu(osu, duration, source, set_key)
+	var has_cover := _save_cover(cover_bytes, audio_dir + "/cover.jpg")
 	var ids: Array = []
 	for m in maps:
 		var dir := base + "_" + String(m["version"]).to_lower()
 		DirAccess.make_dir_recursive_absolute(dir)
+		for k in ["title_unicode", "artist_unicode", "tags"]:
+			if String(osu.get(k, "")) != "":
+				m[k] = osu[k]
+		if String(osu.get("source", "")) != "":
+			m["song_source"] = osu["source"]
+		if has_cover:
+			m["cover"] = "cover.jpg" if dir == audio_dir else "../%s/cover.jpg" % audio_dir.get_file()
 		if dir != audio_dir:
 			m["audio"] = "../%s/audio.%s" % [audio_dir.get_file(), audio_ext]
 		var mf := FileAccess.open(dir + "/map.json", FileAccess.WRITE)
@@ -205,6 +230,22 @@ func install_osu(osu: Dictionary, audio_bytes: PackedByteArray, audio_ext: Strin
 	if ids.is_empty():
 		_remove_dir(audio_dir)
 	return ids
+
+
+## Saves archive artwork as a <=512 px JPEG (quality 0.8).
+func _save_cover(bytes: PackedByteArray, path: String) -> bool:
+	if bytes.is_empty():
+		return false
+	var img := Image.new()
+	var is_png := bytes.size() > 4 and bytes[0] == 0x89 and bytes[1] == 0x50
+	var err := img.load_png_from_buffer(bytes) if is_png else img.load_jpg_from_buffer(bytes)
+	if err != OK:
+		return false
+	var longest := maxi(img.get_width(), img.get_height())
+	if longest > 512:
+		var s := 512.0 / longest
+		img.resize(maxi(1, int(img.get_width() * s)), maxi(1, int(img.get_height() * s)), Image.INTERPOLATE_LANCZOS)
+	return img.save_jpg(path, 0.8) == OK
 
 
 func delete_user_set(set_key: String) -> void:
