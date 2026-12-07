@@ -1,0 +1,10 @@
+# Song fetching + beatmap generation (tools/fetch_songs.py, tools/generate_maps.py)
+librosa>=0.10.1
+numpy>=1.24
+soundfile>=0.12
+pydub>=0.25
+audioop-lts>=0.2; python_version >= "3.13"
+requests>=2.31
+mutagen>=1.47
+# Only needed to re-render the launcher icons (tools/make_icon.py)
+pillow>=10.0
