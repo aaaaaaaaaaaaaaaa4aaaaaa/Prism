@@ -1,0 +1,429 @@
+## Slide-out Options drawer: live search, category rail, schema-driven rows that
+## apply + save instantly, an inline tap calibrator, and profile/data actions.
+extends Control
+
+const UI = preload("res://scripts/ui_theme.gd")
+const P = preload("res://scripts/palette.gd")
+const Sfx = preload("res://scripts/sfx.gd")
+
+const CAL_BEATS := 16
+const CAL_INTERVAL := 0.5
+const CAL_LEAD := 1.0
+
+var shell: Node
+var start_section := ""
+
+var _panel: PanelContainer
+var _scroll: ScrollContainer
+var _content: VBoxContainer
+var _search: LineEdit
+var _rows: Array = []          # [{node, text, section}]
+var _headers := {}             # section id -> header node
+var _rail := {}                # section id -> button
+var _widgets := {}             # setting key -> [control, value_label]
+var _closing := false
+
+var _cal_player: AudioStreamPlayer
+var _cal_status: Label
+var _cal_tap: Button
+var _cal_start: Button
+var _cal_running := false
+var _cal_offsets: Array[float] = []
+
+
+func _ready() -> void:
+	set_anchors_preset(Control.PRESET_FULL_RECT)
+	mouse_filter = Control.MOUSE_FILTER_STOP
+	var dim := ColorRect.new()
+	dim.color = Color(P.VOID, 0.55)
+	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
+	dim.gui_input.connect(func(e: InputEvent) -> void:
+		if (e is InputEventMouseButton or e is InputEventScreenTouch) and e.pressed:
+			shell.close_settings())
+	add_child(dim)
+
+	var width := clampf(get_viewport_rect().size.x * 0.5, 600.0, 780.0)
+	_panel = PanelContainer.new()
+	var sb := UI.flat_box(Color(P.PANEL_SOLID, 0.97))
+	sb.border_color = Color(P.CYAN, 0.25)
+	sb.border_width_right = 1
+	_panel.add_theme_stylebox_override("panel", sb)
+	_panel.set_anchors_preset(Control.PRESET_LEFT_WIDE)
+	_panel.offset_right = width
+	add_child(_panel)
+
+	var h := HBoxContainer.new()
+	h.add_theme_constant_override("separation", 0)
+	_panel.add_child(h)
+	h.add_child(_build_rail())
+	var main := MarginContainer.new()
+	main.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	for side in ["left", "right", "top", "bottom"]:
+		main.add_theme_constant_override("margin_" + side, 20 if side != "top" else 18)
+	h.add_child(main)
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 10)
+	main.add_child(v)
+	v.add_child(UI.label("Options", 32, P.ICE))
+	v.add_child(UI.label("Change how Prism plays — every change applies and saves instantly.", 15, P.MAGENTA))
+	var srow := HBoxContainer.new()
+	srow.add_theme_constant_override("separation", 10)
+	v.add_child(srow)
+	var sic := UI.icon("search", 24, P.ICE)
+	sic.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	srow.add_child(sic)
+	_search = LineEdit.new()
+	_search.placeholder_text = "Type to search settings"
+	_search.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_search.custom_minimum_size = Vector2(0, 48)
+	_search.clear_button_enabled = true
+	_search.text_changed.connect(_filter)
+	srow.add_child(_search)
+	_scroll = ScrollContainer.new()
+	_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	v.add_child(_scroll)
+	_content = VBoxContainer.new()
+	_content.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_content.add_theme_constant_override("separation", 8)
+	_scroll.add_child(_content)
+	for sec in Settings.SECTIONS:
+		_build_section(sec)
+
+	_cal_player = AudioStreamPlayer.new()
+	_cal_player.stream = Sfx.metronome(CAL_BEATS, CAL_INTERVAL, CAL_LEAD)
+	_cal_player.finished.connect(_finish_calibration)
+	add_child(_cal_player)
+	Settings.setting_changed.connect(_on_setting_changed)
+
+	_panel.position.x = -width
+	var tw := create_tween()
+	tw.tween_property(_panel, "position:x", 0.0, 0.22).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	if start_section != "":
+		_jump_to.call_deferred(start_section)
+
+
+func _build_rail() -> Control:
+	var pc := PanelContainer.new()
+	pc.add_theme_stylebox_override("panel", UI.flat_box(Color(P.VOID, 0.6)))
+	pc.custom_minimum_size = Vector2(84, 0)
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 6)
+	pc.add_child(v)
+	v.add_child(UI.spacer(false))
+	for sec in Settings.SECTIONS:
+		var b := UI.icon_button(sec["icon"], "", 22, P.ICE, 64)
+		b.tooltip_text = sec["title"]
+		b.add_theme_stylebox_override("normal", StyleBoxEmpty.new())
+		var id: String = sec["id"]
+		b.pressed.connect(func() -> void: _jump_to(id))
+		v.add_child(b)
+		_rail[id] = b
+	v.add_child(UI.spacer(false))
+	var back := Button.new()
+	back.focus_mode = Control.FOCUS_NONE
+	back.custom_minimum_size = Vector2(84, 72)
+	back.add_theme_stylebox_override("normal", UI.flat_box(P.MAGENTA, 0))
+	back.add_theme_stylebox_override("hover", UI.flat_box(P.MAGENTA.lightened(0.15), 0))
+	back.add_theme_stylebox_override("pressed", UI.flat_box(P.MAGENTA.darkened(0.2), 0))
+	var bv := VBoxContainer.new()
+	bv.set_anchors_preset(Control.PRESET_FULL_RECT)
+	bv.alignment = BoxContainer.ALIGNMENT_CENTER
+	bv.add_theme_constant_override("separation", 0)
+	bv.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	back.add_child(bv)
+	var bic := UI.icon("back", 22, P.ICE)
+	bic.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	bv.add_child(bic)
+	var bl := UI.label("Back", 15, P.ICE)
+	bl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	bv.add_child(bl)
+	back.pressed.connect(func() -> void: shell.close_settings())
+	v.add_child(back)
+	return pc
+
+
+func _build_section(sec: Dictionary) -> void:
+	var id: String = sec["id"]
+	var head := HBoxContainer.new()
+	head.add_theme_constant_override("separation", 10)
+	var hic := UI.icon(sec["icon"], 20, P.CYAN)
+	hic.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	head.add_child(hic)
+	head.add_child(UI.label(String(sec["title"]).to_upper(), 18, P.CYAN))
+	var hm := MarginContainer.new()
+	hm.add_theme_constant_override("margin_top", 12)
+	hm.add_child(head)
+	_content.add_child(hm)
+	_headers[id] = hm
+	for item in Settings.schema_for(id):
+		_add_row(_setting_row(item), "%s %s %s" % [item["label"], item.get("hint", ""), sec["title"]], id)
+		if item["key"] == "audio/offset_ms":
+			_add_row(_calibrator_row(), "tap calibrate calibration offset latency sync " + String(sec["title"]), id)
+	if id == "profile":
+		_add_row(_action_row("Profile Switcher & Creator", "Create, switch, rename or delete local profiles.", "OPEN", P.CYAN,
+			func() -> void: shell.go("profiles")), "profile switch create rename delete", id)
+		_add_row(_career_row(), "career stats total pp rank tier plays", id)
+		_add_row(_action_row("Visual Customizer", "Background layers, tint and live gameplay preview.", "OPEN", Color("a54bff"),
+			func() -> void: shell.go("visuals")), "visuals background layers chevron rays image tint", id)
+		_add_row(_action_row("Reset Settings", "Restore every option to its default.", "RESET", P.CRIMSON,
+			func() -> void: UI.confirm(self, "Reset all settings?", "Every option returns to its default value. Scores and profiles are kept.", "Reset", Settings.reset_all)),
+			"reset settings defaults", id)
+		_add_row(_action_row("Reset Scores", "Erase the active profile's scores, PP and history.", "RESET", P.CRIMSON,
+			func() -> void: UI.confirm(self, "Reset scores for %s?" % ProfileManager.active()["name"], "Best scores, PP, rank and run history of this profile are erased. This cannot be undone.", "Erase", func() -> void: ProfileManager.reset_scores(ProfileManager.active()["id"]))),
+			"reset scores pp history erase", id)
+
+
+func _add_row(node: Control, text: String, section: String) -> void:
+	_content.add_child(node)
+	_rows.append({"node": node, "text": text.to_lower(), "section": section})
+
+
+func _row_panel() -> PanelContainer:
+	var pc := PanelContainer.new()
+	var sb := UI.glass_box(12, 0.5, 0.08)
+	sb.content_margin_top = 10
+	sb.content_margin_bottom = 10
+	pc.add_theme_stylebox_override("panel", sb)
+	return pc
+
+
+func _setting_row(item: Dictionary) -> Control:
+	var key: String = item["key"]
+	var pc := _row_panel()
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 4)
+	pc.add_child(v)
+	var top := HBoxContainer.new()
+	v.add_child(top)
+	var name_l := UI.label(item["label"], 18, P.ICE)
+	name_l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	top.add_child(name_l)
+	var value: Variant = Settings.get_value(key)
+	match String(item["type"]):
+		"slider":
+			var vl := UI.label(Settings.format_value(item, value), 17, P.CYAN)
+			top.add_child(vl)
+			var s := HSlider.new()
+			s.min_value = item["min"]
+			s.max_value = item["max"]
+			s.step = item["step"]
+			s.value = value
+			s.custom_minimum_size = Vector2(0, 36)
+			s.focus_mode = Control.FOCUS_NONE
+			s.value_changed.connect(func(val: float) -> void:
+				Settings.set_value(key, val)
+				vl.text = Settings.format_value(item, Settings.get_value(key)))
+			v.add_child(s)
+			_widgets[key] = [s, vl]
+			if key == "controls/approach_ms":
+				s.editable = not bool(Settings.get_value("controls/use_map_approach"))
+		"toggle":
+			var cb := CheckButton.new()
+			cb.button_pressed = bool(value)
+			cb.focus_mode = Control.FOCUS_NONE
+			cb.toggled.connect(func(on: bool) -> void: Settings.set_value(key, on))
+			top.add_child(cb)
+			_widgets[key] = [cb, null]
+		"choice":
+			var opts: Array = item["options"]
+			var row := HBoxContainer.new()
+			row.add_theme_constant_override("separation", 6)
+			v.add_child(row)
+			var group := ButtonGroup.new()
+			var btns: Array = []
+			for i in opts.size():
+				var c := UI.chip(opts[i], int(value) == i, P.CYAN, 15)
+				c.button_group = group
+				c.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+				c.toggled.connect(func(on: bool) -> void:
+					if on:
+						Settings.set_value(key, i))
+				row.add_child(c)
+				btns.append(c)
+			_widgets[key] = [btns, null]
+	if item.has("hint"):
+		var hl := UI.label(item["hint"], 13, P.STEEL)
+		hl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		v.add_child(hl)
+	return pc
+
+
+func _on_setting_changed(key: String, value: Variant) -> void:
+	if key == "controls/use_map_approach" and _widgets.has("controls/approach_ms"):
+		(_widgets["controls/approach_ms"][0] as HSlider).editable = not bool(value)
+	# Keep widgets in sync when something else changes a value (reset, calibrator).
+	if not _widgets.has(key):
+		return
+	var w: Array = _widgets[key]
+	if w[0] is HSlider:
+		var s: HSlider = w[0]
+		if not is_equal_approx(s.value, float(value)):
+			s.set_value_no_signal(float(value))
+			for item in Settings.SCHEMA:
+				if item["key"] == key and w[1] != null:
+					(w[1] as Label).text = Settings.format_value(item, value)
+	elif w[0] is CheckButton:
+		(w[0] as CheckButton).set_pressed_no_signal(bool(value))
+	elif w[0] is Array:
+		var btns: Array = w[0]
+		if int(value) < btns.size():
+			(btns[int(value)] as Button).set_pressed_no_signal(true)
+			for i in btns.size():
+				(btns[i] as Button).set_pressed_no_signal(i == int(value))
+
+
+func _action_row(title: String, desc: String, btn_text: String, accent: Color, cb: Callable) -> Control:
+	var pc := _row_panel()
+	var h := HBoxContainer.new()
+	h.add_theme_constant_override("separation", 12)
+	pc.add_child(h)
+	var v := VBoxContainer.new()
+	v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	v.add_theme_constant_override("separation", 0)
+	h.add_child(v)
+	v.add_child(UI.label(title, 18, P.ICE))
+	var d := UI.label(desc, 13, P.STEEL)
+	d.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	v.add_child(d)
+	var b := UI.button(btn_text, 16, accent)
+	b.custom_minimum_size.x = 110
+	b.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	b.pressed.connect(cb)
+	h.add_child(b)
+	return pc
+
+
+func _career_row() -> Control:
+	var p := ProfileManager.active()
+	var pc := _row_panel()
+	var v := VBoxContainer.new()
+	pc.add_child(v)
+	v.add_child(UI.label("Career — %s" % p["name"], 18, P.ICE))
+	var g := GridContainer.new()
+	g.columns = 3
+	g.add_theme_constant_override("h_separation", 24)
+	v.add_child(g)
+	for pair in [["Total PP", UI.format_pp(float(p["total_pp"]))], ["Rank", p["rank_tier"]],
+			["Plays", str(int(p["play_count"]))], ["Hits", str(int(p["total_hits"]))],
+			["Misses", str(int(p["total_misses"]))], ["Best Acc", "%.2f%%" % (float(p["best_accuracy"]) * 100.0)]]:
+		var c := VBoxContainer.new()
+		c.add_theme_constant_override("separation", -2)
+		c.add_child(UI.label(pair[0], 12, P.STEEL))
+		c.add_child(UI.label(pair[1], 17, P.ICE))
+		g.add_child(c)
+	return pc
+
+
+func _calibrator_row() -> Control:
+	var pc := _row_panel()
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 8)
+	pc.add_child(v)
+	v.add_child(UI.label("Tap to Calibrate", 18, P.ICE))
+	var h := HBoxContainer.new()
+	h.add_theme_constant_override("separation", 10)
+	v.add_child(h)
+	_cal_start = UI.button("START", 17, P.MAGENTA)
+	_cal_start.custom_minimum_size.x = 120
+	_cal_start.pressed.connect(_start_calibration)
+	h.add_child(_cal_start)
+	_cal_tap = UI.button("TAP ON THE BEAT", 20, P.CYAN)
+	_cal_tap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_cal_tap.custom_minimum_size.y = 64
+	_cal_tap.disabled = true
+	_cal_tap.button_down.connect(_on_tap)
+	h.add_child(_cal_tap)
+	_cal_status = UI.label("Press START, then tap along with the 16 clicks. Your average error becomes the offset.", 13, P.STEEL)
+	_cal_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	v.add_child(_cal_status)
+	return pc
+
+
+# ------------------------------------------------------------------ search + nav
+
+func _filter(text: String) -> void:
+	var q := text.strip_edges().to_lower()
+	var visible_sections := {}
+	for r in _rows:
+		var show := q == "" or String(r["text"]).contains(q)
+		(r["node"] as Control).visible = show
+		if show:
+			visible_sections[r["section"]] = true
+	for id in _headers:
+		(_headers[id] as Control).visible = visible_sections.has(id)
+
+
+func _jump_to(id: String) -> void:
+	_search.text = ""
+	_filter("")
+	if _headers.has(id):
+		var target: Control = _headers[id]
+		_scroll.scroll_vertical = int(target.position.y)
+	for k in _rail:
+		var b: Button = _rail[k]
+		if k == id:
+			b.add_theme_stylebox_override("normal", UI.accent_box(P.CYAN, 0.18, 12))
+		else:
+			b.add_theme_stylebox_override("normal", StyleBoxEmpty.new())
+
+
+func close() -> void:
+	if _closing:
+		return
+	_closing = true
+	_cal_player.stop()
+	Settings.save_settings()
+	var tw := create_tween()
+	tw.tween_property(_panel, "position:x", -_panel.size.x, 0.18).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN)
+	tw.parallel().tween_property(self, "modulate:a", 0.0, 0.18)
+	tw.tween_callback(queue_free)
+
+
+# ------------------------------------------------------------------ calibrator
+
+func _audio_time() -> float:
+	return _cal_player.get_playback_position() + AudioServer.get_time_since_last_mix() - AudioServer.get_output_latency()
+
+
+func _start_calibration() -> void:
+	_cal_offsets.clear()
+	_cal_running = true
+	_cal_tap.disabled = false
+	_cal_start.disabled = true
+	_cal_status.text = "Listening... tap on every click."
+	_cal_player.volume_db = Settings.linear_to_db_safe(maxf(float(Settings.get_value("audio/sfx_volume")), 0.5))
+	_cal_player.play()
+
+
+func _on_tap() -> void:
+	if not _cal_running:
+		return
+	var t := _audio_time() - CAL_LEAD
+	var k := roundi(t / CAL_INTERVAL)
+	if k < 2 or k >= CAL_BEATS:
+		return
+	var err := t - k * CAL_INTERVAL
+	if absf(err) < CAL_INTERVAL * 0.45:
+		_cal_offsets.append(err)
+		_cal_status.text = "Tap %d: %+d ms" % [_cal_offsets.size(), roundi(err * 1000.0)]
+
+
+func _finish_calibration() -> void:
+	_cal_running = false
+	_cal_tap.disabled = true
+	_cal_start.disabled = false
+	if _cal_offsets.size() < 4:
+		_cal_status.text = "Not enough taps. Try again."
+		return
+	var sorted := _cal_offsets.duplicate()
+	sorted.sort()
+	var trim := sorted.size() / 5
+	var sum := 0.0
+	var cnt := 0
+	for i in range(trim, sorted.size() - trim):
+		sum += sorted[i]
+		cnt += 1
+	var ms := clampi(roundi(sum / maxi(cnt, 1) * 1000.0), -200, 200)
+	Settings.set_value("audio/offset_ms", ms)
+	_cal_status.text = "Calibrated: %+d ms from %d taps (saved)." % [ms, _cal_offsets.size()]

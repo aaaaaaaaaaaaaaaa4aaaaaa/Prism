@@ -1,0 +1,42 @@
+{
+  "public": [
+    {
+      "version": "Prism Release 2",
+      "date": "2026-12-07",
+      "notes": [
+        "Added player profiles with badge colours, career stats and run history.",
+        "Added Performance Points (PP) and ranked tiers from Bronze to Prism.",
+        "Added Ranked / Casual mode, No Fail and speed mods before each run.",
+        "Added the Online Song Hub: search osu! mirrors and install maps on your phone.",
+        "Added Normal and Hard difficulties generated from human-mapped osu! timing.",
+        "Added the Visual Customizer with Chevron, Rays, Nebula and Image layers.",
+        "Added a slide-out Options drawer with search and a tap calibrator.",
+        "Added a millisecond hit-error bar, health bar and haptic feedback.",
+        "Added local leaderboards and favourites in Song Select.",
+        "All song audio is now normalised to -14 LUFS."
+      ]
+    },
+    {
+      "version": "Prism Release 1",
+      "date": "2026-12-07",
+      "notes": [
+        "First release: neon 3x3 tunnel aim-rhythm gameplay.",
+        "Relative Trackpad and Direct Touch controls.",
+        "Bundled synthesized starter track \"Prism Drive\".",
+        "Cloud-built Android APK with GitHub Actions."
+      ]
+    }
+  ],
+  "dev": [
+    {
+      "version": "Dev Build — Pipeline",
+      "date": "2026-12-07",
+      "notes": [
+        "fetch_songs.py: NeriNyan / Nekoha / catboy / osu.direct mirrors with Internet Archive fallback.",
+        "generate_maps.py: .osu [TimingPoints] + [HitObjects] parsing, density thinning, loudnorm.",
+        "CI caches downloaded songs so later runs skip duplicate downloads.",
+        "Headless GDScript test suite (PP, tiers, profiles, settings, osu conversion) runs in CI."
+      ]
+    }
+  ]
+}

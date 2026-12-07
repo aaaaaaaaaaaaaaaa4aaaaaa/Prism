@@ -1,0 +1,375 @@
+## Shared 3D world: background layers, neon prism tunnel, 3x3 grid, cursor + trail,
+## note pool and hit FX. Used by gameplay, the menu background and the visual
+## customizer preview. With `autopilot = true` it plays a fake chart by itself and
+## reports live stats, which the preview HUD reads.
+extends Node3D
+
+signal stats_changed(stats: Dictionary)
+
+const P = preload("res://scripts/palette.gd")
+const TrailScript = preload("res://scripts/cursor_trail.gd")
+const Rank = preload("res://scripts/RankCalculator.gd")
+
+const SPAWN_Z := -40.0
+const NOTE_SIZE := 0.86
+const BASE_FOV := 62.0
+const TUNNEL_RADIUS := 6.5
+const CAMERA_Z := 4.4
+
+var autopilot := false
+var camera: Camera3D
+var env: Environment
+var tunnel: MeshInstance3D
+var tunnel_mat: ShaderMaterial
+var grid_mat: ShaderMaterial
+var backdrop_mat: ShaderMaterial
+var cursor_mesh: MeshInstance3D
+var trail: MeshInstance3D
+var cursor := Vector2.ZERO
+
+var _note_quad: QuadMesh
+var _note_material: ShaderMaterial
+var _pool: Array[MeshInstance3D] = []
+var _bursts: Array[CPUParticles3D] = []
+var _burst_i := 0
+var _hit_flash := 0.0
+var _miss_flash := 0.0
+var _fov_kick := 0.0
+var _hit_pulse := 0.0
+var _image_path := ""
+
+# autopilot state
+var _ap_time := 0.0
+var _ap_next := 1.0
+var _ap_notes: Array = []          # [{t, pos: Vector2, mesh, done}]
+var _ap_rng := RandomNumberGenerator.new()
+var _ap_prev := Vector2i(1, 1)
+var stats := {}
+
+
+func _ready() -> void:
+	_build()
+	apply_visuals()
+	Settings.setting_changed.connect(_on_setting_changed)
+	reset_stats()
+
+
+func _on_setting_changed(key: String, _v: Variant) -> void:
+	if key.begins_with("visuals/") or key.begins_with("display/"):
+		apply_visuals()
+
+
+func _build() -> void:
+	env = Environment.new()
+	env.background_mode = Environment.BG_CANVAS
+	env.background_canvas_max_layer = -1
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	env.ambient_light_color = Color(0, 0, 0)
+	env.tonemap_mode = Environment.TONE_MAPPER_LINEAR
+	env.glow_enabled = true
+	env.glow_strength = 1.0
+	env.glow_bloom = 0.05
+	env.glow_hdr_threshold = 0.6
+	env.glow_blend_mode = Environment.GLOW_BLEND_MODE_ADDITIVE
+	var we := WorldEnvironment.new()
+	we.environment = env
+	add_child(we)
+
+	var bg_layer := CanvasLayer.new()
+	bg_layer.layer = -10
+	add_child(bg_layer)
+	var bg := ColorRect.new()
+	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
+	bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	backdrop_mat = ShaderMaterial.new()
+	backdrop_mat.shader = preload("res://shaders/backdrop.gdshader")
+	bg.material = backdrop_mat
+	bg_layer.add_child(bg)
+
+	camera = Camera3D.new()
+	camera.fov = BASE_FOV
+	camera.near = 0.05
+	camera.far = 120.0
+	camera.position = Vector3(0, 0, CAMERA_Z)
+	add_child(camera)
+	camera.current = true
+
+	tunnel = MeshInstance3D.new()
+	tunnel.mesh = _make_tunnel_mesh(8, TUNNEL_RADIUS, -70.0, 4.0)
+	tunnel_mat = ShaderMaterial.new()
+	tunnel_mat.shader = preload("res://shaders/tunnel.gdshader")
+	tunnel.material_override = tunnel_mat
+	tunnel.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	tunnel.rotation.z = PI / 8.0
+	add_child(tunnel)
+
+	var grid := MeshInstance3D.new()
+	var gq := QuadMesh.new()
+	gq.size = Vector2(3.2, 3.2)
+	grid.mesh = gq
+	grid_mat = ShaderMaterial.new()
+	grid_mat.shader = preload("res://shaders/grid.gdshader")
+	grid_mat.set_shader_parameter("extent", 1.6)
+	grid.material_override = grid_mat
+	grid.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(grid)
+
+	_note_quad = QuadMesh.new()
+	_note_quad.size = Vector2(NOTE_SIZE, NOTE_SIZE)
+	_note_material = ShaderMaterial.new()
+	_note_material.shader = preload("res://shaders/note.gdshader")
+	for i in 32:
+		_pool.append(_new_note_mesh())
+
+	trail = MeshInstance3D.new()
+	trail.set_script(TrailScript)
+	add_child(trail)
+	cursor_mesh = MeshInstance3D.new()
+	var cq := QuadMesh.new()
+	cq.size = Vector2(0.34, 0.34)
+	cursor_mesh.mesh = cq
+	var cm := ShaderMaterial.new()
+	cm.shader = preload("res://shaders/cursor.gdshader")
+	cursor_mesh.material_override = cm
+	cursor_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	cursor_mesh.position = Vector3(0, 0, 0.03)
+	add_child(cursor_mesh)
+
+	for i in 8:
+		_bursts.append(_make_burst())
+
+
+func _make_tunnel_mesh(sides: int, radius: float, z_far: float, z_near: float) -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for i in sides:
+		var a0 := TAU * i / sides
+		var a1 := TAU * (i + 1) / sides
+		var p0 := Vector2(cos(a0), sin(a0)) * radius
+		var p1 := Vector2(cos(a1), sin(a1)) * radius
+		var u0 := float(i) / sides
+		var u1 := float(i + 1) / sides
+		var quad := [
+			[Vector2(u0, 0.0), Vector3(p0.x, p0.y, z_far)], [Vector2(u1, 0.0), Vector3(p1.x, p1.y, z_far)],
+			[Vector2(u1, 1.0), Vector3(p1.x, p1.y, z_near)], [Vector2(u0, 0.0), Vector3(p0.x, p0.y, z_far)],
+			[Vector2(u1, 1.0), Vector3(p1.x, p1.y, z_near)], [Vector2(u0, 1.0), Vector3(p0.x, p0.y, z_near)],
+		]
+		for v in quad:
+			st.set_uv(v[0])
+			st.add_vertex(v[1])
+	return st.commit()
+
+
+func _new_note_mesh() -> MeshInstance3D:
+	var m := MeshInstance3D.new()
+	m.mesh = _note_quad
+	m.material_override = _note_material
+	m.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	m.visible = false
+	add_child(m)
+	return m
+
+
+func _make_burst() -> CPUParticles3D:
+	var p := CPUParticles3D.new()
+	p.emitting = false
+	p.one_shot = true
+	p.explosiveness = 1.0
+	p.amount = 22
+	p.lifetime = 0.45
+	p.local_coords = false
+	p.direction = Vector3(0, 0, 1)
+	p.spread = 180.0
+	p.gravity = Vector3.ZERO
+	p.initial_velocity_min = 2.0
+	p.initial_velocity_max = 5.5
+	p.damping_min = 5.0
+	p.damping_max = 8.0
+	p.scale_amount_min = 0.6
+	p.scale_amount_max = 1.3
+	var q := QuadMesh.new()
+	q.size = Vector2(0.07, 0.07)
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+	mat.vertex_color_use_as_albedo = true
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	q.material = mat
+	p.mesh = q
+	var g := Gradient.new()
+	g.set_color(0, Color(P.GOLD, 1.0))
+	g.set_color(1, Color(P.MAGENTA, 0.0))
+	g.add_point(0.4, Color(P.CYAN, 0.9))
+	p.color_ramp = g
+	add_child(p)
+	return p
+
+
+# ------------------------------------------------------------------ visuals
+
+func apply_visuals() -> void:
+	var glow := float(Settings.get_value("display/glow"))
+	env.glow_enabled = glow > 0.01
+	env.glow_intensity = 0.9 * glow
+	tunnel.visible = bool(Settings.get_value("visuals/tunnel"))
+	trail.visible = bool(Settings.get_value("display/cursor_trail"))
+	for k in ["chevron", "rays", "nebula"]:
+		backdrop_mat.set_shader_parameter(k, 1.0 if bool(Settings.get_value("visuals/" + k)) else 0.0)
+	backdrop_mat.set_shader_parameter("tint", Color(
+		float(Settings.get_value("visuals/tint_r")), float(Settings.get_value("visuals/tint_g")),
+		float(Settings.get_value("visuals/tint_b")), float(Settings.get_value("visuals/tint_a"))))
+	var path := String(Settings.get_value("visuals/image_path"))
+	var img_on := bool(Settings.get_value("visuals/image")) and path != ""
+	if img_on and path != _image_path:
+		var img := Image.load_from_file(path)
+		if img != null and not img.is_empty():
+			if img.get_width() > 1600:
+				img.resize(1600, int(1600.0 * img.get_height() / img.get_width()))
+			backdrop_mat.set_shader_parameter("image_tex", ImageTexture.create_from_image(img))
+			backdrop_mat.set_shader_parameter("image_size", Vector2(img.get_width(), img.get_height()))
+			_image_path = path
+		else:
+			img_on = false
+	backdrop_mat.set_shader_parameter("image_on", 1.0 if img_on else 0.0)
+
+
+# ------------------------------------------------------------------ API for gameplay
+
+func set_cursor(v: Vector2, delta: float) -> void:
+	cursor = v
+	cursor_mesh.position = Vector3(v.x, v.y, 0.03)
+	trail.push_point(Vector3(v.x, v.y, 0.02), delta)
+	grid_mat.set_shader_parameter("cursor", v)
+	var target := Vector3(v.x * 0.14, v.y * 0.14, CAMERA_Z)
+	camera.position = camera.position.lerp(target, 1.0 - exp(-delta * 8.0))
+
+
+func acquire_note() -> MeshInstance3D:
+	var m: MeshInstance3D = _pool.pop_back() if not _pool.is_empty() else _new_note_mesh()
+	m.visible = true
+	return m
+
+
+func release_note(m: MeshInstance3D) -> void:
+	if m == null:
+		return
+	m.visible = false
+	_pool.append(m)
+
+
+func place_note(m: MeshInstance3D, grid_pos: Vector2, z: float, fade: float, flash: float) -> void:
+	m.position = Vector3(grid_pos.x, grid_pos.y, z)
+	m.set_instance_shader_parameter("fade", fade)
+	m.set_instance_shader_parameter("flash", flash)
+
+
+func hit_fx(grid_pos: Vector2) -> void:
+	_hit_flash = 1.0
+	_hit_pulse = 1.0
+	if bool(Settings.get_value("display/fov_kick")):
+		_fov_kick = 1.0
+	var b := _bursts[_burst_i]
+	_burst_i = (_burst_i + 1) % _bursts.size()
+	b.position = Vector3(grid_pos.x, grid_pos.y, 0.05)
+	b.restart()
+
+
+func miss_fx() -> void:
+	_miss_flash = 1.0
+
+
+func miss_flash_amount() -> float:
+	return _miss_flash
+
+
+func update_fx(delta: float, t: float, bpm: float) -> void:
+	_hit_flash = maxf(_hit_flash - delta * 5.0, 0.0)
+	_miss_flash = maxf(_miss_flash - delta * 3.0, 0.0)
+	_fov_kick = maxf(_fov_kick - delta * 7.0, 0.0)
+	_hit_pulse = maxf(_hit_pulse - delta * 4.0, 0.0)
+	var kick := 1.8 * float(Settings.get_value("display/fov_kick_strength"))
+	camera.fov = BASE_FOV + kick * _fov_kick * _fov_kick
+	grid_mat.set_shader_parameter("hit_flash", _hit_flash)
+	grid_mat.set_shader_parameter("miss_flash", _miss_flash)
+	var beat_pulse := 0.0
+	if t > 0.0:
+		beat_pulse = pow(1.0 - fposmod(t * bpm / 60.0, 1.0), 4.0)
+	var glow := float(Settings.get_value("display/glow"))
+	tunnel_mat.set_shader_parameter("pulse", clampf(beat_pulse * 0.55 + _hit_pulse * 0.5, 0.0, 1.0))
+	tunnel_mat.set_shader_parameter("intensity", (0.5 + beat_pulse * 0.15) * clampf(0.4 + glow * 0.6, 0.2, 1.6))
+	backdrop_mat.set_shader_parameter("pulse", beat_pulse)
+
+
+# ------------------------------------------------------------------ autopilot preview
+
+func reset_stats() -> void:
+	stats = {"score": 0, "combo": 0, "max_combo": 0, "hits": 0, "misses": 0, "notes": 0,
+		"acc_points": 0, "accuracy": 1.0, "grade": "SS"}
+
+
+func _process(delta: float) -> void:
+	if not autopilot:
+		return
+	_ap_time += delta
+	var t := _ap_time
+	var bpm := 150.0
+	var beat := 60.0 / bpm
+	var approach := 0.75
+	while _ap_next < t + approach:
+		var gap_beats: float = [0.5, 0.5, 1.0, 0.5, 0.25][_ap_rng.randi() % 5]
+		var step := Vector2i(_ap_rng.randi_range(-1, 1), _ap_rng.randi_range(-1, 1))
+		if gap_beats >= 1.0:
+			step *= 2
+		var nxt := Vector2i(clampi(_ap_prev.x + step.x, 0, 2), clampi(_ap_prev.y + step.y, 0, 2))
+		if nxt == _ap_prev:
+			nxt = Vector2i(2 - _ap_prev.x, _ap_prev.y)
+		_ap_prev = nxt
+		_ap_notes.append({"t": _ap_next, "pos": Vector2(nxt.x - 1, nxt.y - 1), "mesh": acquire_note(),
+			"done": false, "miss": _ap_rng.randf() < 0.04})
+		_ap_next += beat * gap_beats
+	# Steer toward the next unjudged note.
+	var target := cursor
+	for n in _ap_notes:
+		if not n["done"]:
+			target = n["pos"] if not n["miss"] else n["pos"] + Vector2(0.9, 0.0)
+			break
+	set_cursor(cursor.lerp(target, 1.0 - exp(-delta * 11.0)), delta)
+	var i := 0
+	while i < _ap_notes.size():
+		var n: Dictionary = _ap_notes[i]
+		var dt: float = t - float(n["t"])
+		var remove := false
+		if not n["done"] and dt >= 0.0:
+			n["done"] = true
+			stats["notes"] += 1
+			if n["miss"] or cursor.distance_to(n["pos"]) > 0.7:
+				stats["misses"] += 1
+				stats["combo"] = 0
+				miss_fx()
+			else:
+				stats["hits"] += 1
+				stats["combo"] += 1
+				stats["max_combo"] = maxi(stats["max_combo"], stats["combo"])
+				stats["acc_points"] += 300
+				stats["score"] += int(300 * (1.0 + minf(stats["combo"], 100) / 100.0))
+				hit_fx(n["pos"])
+				remove = true
+			stats["accuracy"] = float(stats["acc_points"]) / float(stats["notes"] * 300)
+			stats["grade"] = Rank.grade_for(stats["accuracy"], stats["misses"])
+			stats_changed.emit(stats)
+		if not remove:
+			var z := SPAWN_Z * ((float(n["t"]) - t) / approach)
+			var fade := smoothstep(0.0, 0.22, 1.0 - (float(n["t"]) - t) / approach)
+			if n["done"]:
+				fade *= clampf(1.0 - dt * 4.0, 0.0, 1.0) * 0.6
+				remove = fade <= 0.0
+			place_note(n["mesh"], n["pos"], z, fade, 0.0)
+		if remove:
+			release_note(n["mesh"])
+			_ap_notes.remove_at(i)
+		else:
+			i += 1
+	if stats["notes"] >= 400:
+		reset_stats()
+	update_fx(delta, t, bpm)

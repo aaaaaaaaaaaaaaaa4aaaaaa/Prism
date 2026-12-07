@@ -1,0 +1,674 @@
+## Gameplay: audio-synced notes on the shared Stage, judgement, health, HUD,
+## pause overlay and results (with PP + rank progress).
+extends Node
+
+signal exit_requested
+signal retry_requested
+
+const P = preload("res://scripts/palette.gd")
+const UI = preload("res://scripts/ui_theme.gd")
+const Sfx = preload("res://scripts/sfx.gd")
+const Rank = preload("res://scripts/RankCalculator.gd")
+const StageScript = preload("res://scripts/stage.gd")
+
+enum State { PREROLL, PLAYING, FINISHED }
+enum NoteState { PENDING, HIT, MISSED }
+
+const CURSOR_LIMIT := 1.75
+const HIT_HALF := 0.5 + 0.12
+const EARLY_TOLERANCE := 0.018
+
+## Song dictionary from SongLibrary (set before adding to the tree).
+var song: Dictionary = {}
+## {ranked: bool, no_fail: bool, speed: float}
+var mods: Dictionary = {"ranked": true, "no_fail": false, "speed": 1.0}
+
+var stage: StageScript
+var _state := State.PREROLL
+var _paused := false
+var _failed := false
+var _notes: Array[Dictionary] = []
+var _note_state := PackedByteArray()
+var _note_mesh: Array = []
+var _active: Array[int] = []
+var _next_spawn := 0
+var _approach := 0.75
+var _offset := 0.0
+var _preroll := 1.5
+var _last_audio_time := -100.0
+var _finish_timer := -1.0
+var _bpm := 120.0
+var _clock := 0.0
+var _speed := 1.0
+var _hit_window := 0.13
+var _perfect := 0.05
+var _great := 0.09
+var _haptics := true
+
+var _cursor := Vector2.ZERO
+var _direct_target := Vector2.ZERO
+var _has_direct_target := false
+
+var _score := 0
+var _combo := 0
+var _max_combo := 0
+var _acc_points := 0
+var _judged := 0
+var _health := 1.0
+var _counts := {"perfect": 0, "great": 0, "ok": 0, "miss": 0}
+
+var _music: AudioStreamPlayer
+var _hit_player: AudioStreamPlayer
+var _miss_player: AudioStreamPlayer
+
+var _hud: Control
+var _score_label: Label
+var _acc_label: Label
+var _grade_label: Label
+var _combo_label: Label
+var _judge_label: Label
+var _progress: ProgressBar
+var _health_bar: ProgressBar
+var _flash_rect: ColorRect
+var _error_bar: HitErrorBar
+var _pause_overlay: Control = null
+var _results_overlay: Control = null
+var _judge_tween: Tween
+var _combo_tween: Tween
+
+
+func _ready() -> void:
+	stage = StageScript.new()
+	add_child(stage)
+	_load_song()
+	_build_audio()
+	_build_hud()
+
+
+# ---------------------------------------------------------------- setup
+
+func _load_song() -> void:
+	for n in song.get("notes", []):
+		_notes.append(n)
+	_note_state.resize(_notes.size())
+	_note_state.fill(NoteState.PENDING)
+	_note_mesh.resize(_notes.size())
+	_speed = clampf(float(mods.get("speed", 1.0)), 0.5, 2.0)
+	# Approach, windows and latency are felt in real time; the song clock runs at _speed.
+	_approach = Settings.effective_approach_ms(int(song.get("approach_time_ms", 750))) / 1000.0 * _speed
+	_offset = Settings.offset_ms() / 1000.0 * _speed
+	_hit_window = int(Settings.get_value("controls/hit_window_ms")) / 1000.0 * _speed
+	_perfect = _hit_window * 0.38
+	_great = _hit_window * 0.7
+	_haptics = bool(Settings.get_value("controls/haptics"))
+	_bpm = maxf(float(song.get("bpm", 120.0)), 1.0)
+	var first_t: float = _notes[0]["t"] if not _notes.is_empty() else 2.0
+	_preroll = clampf(_approach + 1.2 * _speed - first_t, 0.8, 4.0)
+
+
+func _build_audio() -> void:
+	_music = AudioStreamPlayer.new()
+	_music.stream = SongLibrary.load_stream(song)
+	_music.volume_db = Settings.music_db()
+	_music.pitch_scale = _speed
+	_music.finished.connect(_on_music_finished)
+	add_child(_music)
+	_hit_player = AudioStreamPlayer.new()
+	_hit_player.stream = Sfx.hit_sound_style(int(Settings.get_value("audio/hit_sound")))
+	_hit_player.max_polyphony = 6
+	_hit_player.volume_db = Settings.sfx_db()
+	add_child(_hit_player)
+	_miss_player = AudioStreamPlayer.new()
+	_miss_player.stream = Sfx.miss_sound()
+	_miss_player.volume_db = Settings.sfx_db() - 2.0
+	add_child(_miss_player)
+
+
+func _build_hud() -> void:
+	var layer := CanvasLayer.new()
+	add_child(layer)
+	_hud = Control.new()
+	_hud.theme = UI.make_theme()
+	_hud.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_hud.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	layer.add_child(_hud)
+
+	_flash_rect = ColorRect.new()
+	_flash_rect.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_flash_rect.color = Color(P.CRIMSON, 0.0)
+	_flash_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_hud.add_child(_flash_rect)
+
+	var top := VBoxContainer.new()
+	top.set_anchors_preset(Control.PRESET_TOP_WIDE)
+	top.add_theme_constant_override("separation", 0)
+	top.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_hud.add_child(top)
+	_progress = UI.progress(0.0, P.CYAN, 4)
+	top.add_child(_progress)
+	_health_bar = UI.progress(1.0, Color(P.MAGENTA, 0.85), 4)
+	top.add_child(_health_bar)
+
+	var info := VBoxContainer.new()
+	info.position = Vector2(28, 20)
+	info.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	info.add_theme_constant_override("separation", 0)
+	_hud.add_child(info)
+	_score_label = UI.label("0000000", 34, P.ICE)
+	info.add_child(_score_label)
+	var acc_row := HBoxContainer.new()
+	acc_row.add_theme_constant_override("separation", 10)
+	acc_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	info.add_child(acc_row)
+	_grade_label = UI.label("SS", 20, P.GOLD)
+	acc_row.add_child(_grade_label)
+	_acc_label = UI.label("100.00%", 20, P.STEEL)
+	acc_row.add_child(_acc_label)
+	var tags: PackedStringArray = []
+	if not mods.get("ranked", true):
+		tags.append("CASUAL")
+	if mods.get("no_fail", false):
+		tags.append("NF")
+	if not is_equal_approx(_speed, 1.0):
+		tags.append("%.2fx" % _speed)
+	var title := UI.label("%s  ·  %s [%s]%s" % [song.get("title", ""), song.get("artist", ""),
+		song.get("version", ""), ("   " + " ".join(tags)) if not tags.is_empty() else ""], 15, P.STEEL)
+	info.add_child(title)
+
+	var btns := HBoxContainer.new()
+	btns.add_theme_constant_override("separation", 10)
+	btns.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	btns.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	btns.offset_top = 20
+	btns.offset_right = -24
+	_hud.add_child(btns)
+	var restart := UI.icon_button("restart", "", 22, P.ICE, 60)
+	restart.pressed.connect(func() -> void: retry_requested.emit())
+	btns.add_child(restart)
+	var pause := UI.icon_button("pause", "", 22, P.ICE, 60)
+	pause.pressed.connect(_pause)
+	btns.add_child(pause)
+
+	_combo_label = UI.label("", 46, P.ICE)
+	_combo_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_combo_label.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
+	_combo_label.offset_left = -200
+	_combo_label.offset_right = 200
+	_combo_label.offset_top = -112
+	_combo_label.offset_bottom = -50
+	_combo_label.pivot_offset = Vector2(200, 31)
+	_hud.add_child(_combo_label)
+
+	_judge_label = UI.label("", 26, P.CYAN)
+	_judge_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_judge_label.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	_judge_label.offset_left = -200
+	_judge_label.offset_right = 200
+	_judge_label.offset_top = 26
+	_judge_label.offset_bottom = 64
+	_judge_label.modulate.a = 0.0
+	_hud.add_child(_judge_label)
+
+	_error_bar = HitErrorBar.new()
+	_error_bar.window = _hit_window / _speed
+	_error_bar.perfect = _perfect / _speed
+	_error_bar.great = _great / _speed
+	_error_bar.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
+	_error_bar.offset_left = -170
+	_error_bar.offset_right = 170
+	_error_bar.offset_top = -34
+	_error_bar.offset_bottom = -16
+	_error_bar.visible = bool(Settings.get_value("display/hit_error_bar"))
+	_hud.add_child(_error_bar)
+
+
+# ---------------------------------------------------------------- timing
+
+func _audio_time() -> float:
+	if _state == State.PREROLL:
+		return -_preroll
+	if _music.stream == null:
+		return _clock
+	if not _music.playing:
+		return _last_audio_time
+	var t := _music.get_playback_position() + (AudioServer.get_time_since_last_mix() - AudioServer.get_output_latency()) * _speed
+	_last_audio_time = maxf(t, _last_audio_time)  # never run backwards
+	return _last_audio_time
+
+
+func _song_time() -> float:
+	return _audio_time() - _offset
+
+
+# ---------------------------------------------------------------- loop
+
+func _process(delta: float) -> void:
+	if _paused:
+		return
+	var sd := delta * _speed
+	if _state == State.PREROLL:
+		_preroll -= sd
+		if _preroll <= 0.0:
+			_preroll = 0.0
+			_state = State.PLAYING
+			_last_audio_time = 0.0
+			if _music.stream != null:
+				_music.play(0.0)
+	if _state == State.PLAYING:
+		_clock += sd
+	var t := _song_time()
+	_update_cursor(delta)
+	if _state == State.FINISHED:
+		_clear_notes()
+	else:
+		_update_notes(t)
+	stage.update_fx(delta, t, _bpm)
+	_flash_rect.color = Color(P.CRIMSON, stage.miss_flash_amount() * 0.18)
+	_update_hud(t)
+	if _state == State.PLAYING and _finish_timer < 0.0 and _judged >= _notes.size():
+		_finish_timer = 1.4
+	if _finish_timer > 0.0:
+		_finish_timer -= delta
+		if _finish_timer <= 0.0:
+			_finish()
+
+
+func _update_cursor(delta: float) -> void:
+	if Settings.control_mode() == Settings.ControlMode.DIRECT and _has_direct_target:
+		_cursor = _cursor.lerp(_direct_target, 1.0 - exp(-delta * 45.0))
+	_cursor = _cursor.clamp(Vector2(-CURSOR_LIMIT, -CURSOR_LIMIT), Vector2(CURSOR_LIMIT, CURSOR_LIMIT))
+	stage.set_cursor(_cursor, delta)
+
+
+func _update_notes(t: float) -> void:
+	while _next_spawn < _notes.size() and float(_notes[_next_spawn]["t"]) - _approach <= t:
+		var idx := _next_spawn
+		_next_spawn += 1
+		if _note_state[idx] != NoteState.PENDING:
+			continue
+		_note_mesh[idx] = stage.acquire_note()
+		_active.append(idx)
+	var i := 0
+	while i < _active.size():
+		var idx: int = _active[i]
+		var n: Dictionary = _notes[idx]
+		var nt: float = n["t"]
+		var dt := t - nt
+		var npos := Vector2(float(n["x"]) - 1.0, float(n["y"]) - 1.0)
+		if _note_state[idx] == NoteState.PENDING and _state == State.PLAYING:
+			if dt >= -EARLY_TOLERANCE and absf(_cursor.x - npos.x) <= HIT_HALF and absf(_cursor.y - npos.y) <= HIT_HALF:
+				_register_hit(idx, dt, npos)
+			elif dt > _hit_window:
+				_register_miss(idx)
+		var m: MeshInstance3D = _note_mesh[idx]
+		var remove := _note_state[idx] == NoteState.HIT
+		if not remove:
+			var z: float = stage.SPAWN_Z * ((nt - t) / _approach)
+			var fade := smoothstep(0.0, 0.22, 1.0 - (nt - t) / _approach)
+			if _note_state[idx] == NoteState.MISSED:
+				fade *= clampf(1.0 - (dt - _hit_window) * 4.0, 0.0, 1.0) * 0.6
+				remove = fade <= 0.0 or z > 3.0
+			stage.place_note(m, npos, z, fade, clampf(1.0 - absf(dt) * 10.0, 0.0, 1.0) * 0.5)
+		if remove:
+			stage.release_note(m)
+			_note_mesh[idx] = null
+			_active.remove_at(i)
+		else:
+			i += 1
+
+
+func _clear_notes() -> void:
+	for idx in _active:
+		stage.release_note(_note_mesh[idx])
+		_note_mesh[idx] = null
+	_active.clear()
+
+
+func _register_hit(idx: int, dt: float, npos: Vector2) -> void:
+	_note_state[idx] = NoteState.HIT
+	var late := absf(dt)
+	var value := 300
+	var text := "PERFECT"
+	var col := P.CYAN
+	if late > _great:
+		value = 50
+		text = "OK"
+		col = P.STEEL
+		_counts["ok"] += 1
+	elif late > _perfect:
+		value = 100
+		text = "GREAT"
+		col = P.GOLD
+		_counts["great"] += 1
+	else:
+		_counts["perfect"] += 1
+	_combo += 1
+	_max_combo = maxi(_max_combo, _combo)
+	_judged += 1
+	_acc_points += value
+	_score += int(value * (1.0 + minf(_combo, 100) / 100.0))
+	_health = minf(1.0, _health + (0.03 if value == 300 else 0.015))
+	if _hit_player.stream != null:
+		_hit_player.play()
+	if _haptics:
+		Input.vibrate_handheld(8)
+	stage.hit_fx(npos)
+	_error_bar.add_hit(dt / _speed, col)
+	_show_judgement(text, col)
+	_bump_combo()
+
+
+func _register_miss(idx: int) -> void:
+	_note_state[idx] = NoteState.MISSED
+	_judged += 1
+	_counts["miss"] += 1
+	if _combo >= 5:
+		_miss_player.play()
+	if _haptics:
+		Input.vibrate_handheld(35)
+	_combo = 0
+	_health -= 0.12
+	stage.miss_fx()
+	_show_judgement("MISS", P.CRIMSON)
+	_combo_label.text = ""
+	if _health <= 0.0:
+		_health = 0.0
+		if not mods.get("no_fail", false) and _state == State.PLAYING and not _failed:
+			_fail()
+
+
+func _update_hud(t: float) -> void:
+	_score_label.text = "%07d" % _score
+	var acc := _accuracy()
+	_acc_label.text = "%.2f%%" % (acc * 100.0)
+	var g := Rank.grade_for(acc, int(_counts["miss"]))
+	_grade_label.text = g
+	_grade_label.add_theme_color_override("font_color", UI.grade_color(g))
+	var dur := maxf(float(song.get("duration_ms", 1000)) / 1000.0, 1.0)
+	_progress.value = clampf(t / dur, 0.0, 1.0)
+	_health_bar.value = lerpf(_health_bar.value, _health, 0.25)
+
+
+func _accuracy() -> float:
+	if _judged == 0:
+		return 1.0
+	return float(_acc_points) / float(_judged * 300)
+
+
+func _show_judgement(text: String, col: Color) -> void:
+	_judge_label.text = text
+	_judge_label.add_theme_color_override("font_color", col)
+	_judge_label.modulate.a = 1.0
+	if _judge_tween:
+		_judge_tween.kill()
+	_judge_tween = create_tween()
+	_judge_tween.tween_property(_judge_label, "modulate:a", 0.0, 0.45).set_delay(0.12)
+
+
+func _bump_combo() -> void:
+	_combo_label.text = "%dx" % _combo if _combo >= 2 else ""
+	_combo_label.add_theme_color_override("font_color", P.GOLD if _combo >= 50 else P.ICE)
+	if _combo_tween:
+		_combo_tween.kill()
+	_combo_label.scale = Vector2(1.15, 1.15)
+	_combo_tween = create_tween()
+	_combo_tween.tween_property(_combo_label, "scale", Vector2.ONE, 0.12)
+
+
+func _on_music_finished() -> void:
+	if _state == State.FINISHED:
+		return
+	for idx in _notes.size():
+		if _note_state[idx] == NoteState.PENDING:
+			_register_miss(idx)
+	if _finish_timer < 0.0:
+		_finish_timer = 1.0
+
+
+func _fail() -> void:
+	_failed = true
+	var tw := create_tween()
+	tw.tween_property(_music, "pitch_scale", 0.3, 0.9)
+	tw.parallel().tween_property(_music, "volume_db", -40.0, 0.9)
+	_finish_timer = 0.9
+	_show_judgement("FAILED", P.CRIMSON)
+
+
+# ---------------------------------------------------------------- input
+
+func _unhandled_input(event: InputEvent) -> void:
+	if _paused or _state == State.FINISHED:
+		return
+	if Settings.control_mode() == Settings.ControlMode.TRACKPAD:
+		if event is InputEventScreenDrag:
+			var vp := get_viewport().get_visible_rect().size
+			var px_per_unit := minf(vp.x, vp.y) * 0.55 / 3.0
+			var rel: Vector2 = event.relative
+			_cursor += Vector2(rel.x, -rel.y) / px_per_unit * Settings.sensitivity()
+	else:
+		if event is InputEventScreenTouch and event.pressed:
+			_set_direct(event.position)
+		elif event is InputEventScreenDrag:
+			_set_direct(event.position)
+	if event is InputEventKey and event.pressed:
+		if event.keycode == KEY_ESCAPE:
+			_pause()
+		elif event.keycode == KEY_QUOTELEFT:
+			retry_requested.emit()
+
+
+func _set_direct(screen_pos: Vector2) -> void:
+	var cam: Camera3D = stage.camera
+	var hit: Variant = Plane(Vector3(0, 0, 1), 0.0).intersects_ray(cam.project_ray_origin(screen_pos), cam.project_ray_normal(screen_pos))
+	if hit != null:
+		var h: Vector3 = hit
+		_direct_target = Vector2(h.x, h.y)
+		_has_direct_target = true
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_APPLICATION_FOCUS_OUT or what == NOTIFICATION_APPLICATION_PAUSED:
+		if _state != State.FINISHED and not _paused:
+			_pause()
+
+
+func handle_back() -> bool:
+	if _results_overlay != null:
+		exit_requested.emit()
+	elif _paused:
+		_resume()
+	else:
+		_pause()
+	return true
+
+
+# ---------------------------------------------------------------- overlays
+
+func _pause() -> void:
+	if _paused or _state == State.FINISHED:
+		return
+	_paused = true
+	_music.stream_paused = true
+	_pause_overlay = _overlay_panel(520)
+	var v: VBoxContainer = _pause_overlay.get_meta("box")
+	var t := UI.label("PAUSED", 40, P.CYAN)
+	t.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	v.add_child(t)
+	var resume := UI.button("RESUME", 24, P.CYAN)
+	resume.custom_minimum_size.y = 64
+	resume.pressed.connect(_resume)
+	v.add_child(resume)
+	var restart := UI.button("RESTART", 20)
+	restart.pressed.connect(func() -> void: retry_requested.emit())
+	v.add_child(restart)
+	var quit := UI.button("SONG SELECT", 20)
+	quit.pressed.connect(func() -> void: exit_requested.emit())
+	v.add_child(quit)
+
+
+func _resume() -> void:
+	if not _paused:
+		return
+	_paused = false
+	if _pause_overlay:
+		_pause_overlay.queue_free()
+		_pause_overlay = null
+	_music.stream_paused = false
+
+
+func _overlay_panel(width: float) -> Control:
+	var root := Control.new()
+	root.set_anchors_preset(Control.PRESET_FULL_RECT)
+	root.mouse_filter = Control.MOUSE_FILTER_STOP
+	var dim := ColorRect.new()
+	dim.color = Color(P.VOID, 0.72)
+	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
+	root.add_child(dim)
+	var center := CenterContainer.new()
+	center.set_anchors_preset(Control.PRESET_FULL_RECT)
+	root.add_child(center)
+	var panel := PanelContainer.new()
+	panel.add_theme_stylebox_override("panel", UI.glass_box(22, 0.92, 0.25))
+	panel.custom_minimum_size = Vector2(width, 0)
+	center.add_child(panel)
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 12)
+	v.alignment = BoxContainer.ALIGNMENT_CENTER
+	panel.add_child(v)
+	root.set_meta("box", v)
+	_hud.add_child(root)
+	return root
+
+
+func _finish() -> void:
+	if _state == State.FINISHED:
+		return
+	_state = State.FINISHED
+	var acc := _accuracy()
+	var hits := int(_counts["perfect"]) + int(_counts["great"]) + int(_counts["ok"])
+	var summary: Dictionary = ProfileManager.record_run({
+		"map_id": song.get("id", ""), "title": song.get("title", ""), "artist": song.get("artist", ""),
+		"version": song.get("version", ""), "stars": float(song.get("difficulty", 1.0)),
+		"accuracy": acc, "score": _score, "max_combo": _max_combo, "total_notes": _notes.size(),
+		"hits": hits, "misses": int(_counts["miss"]), "failed": _failed,
+		"ranked": bool(mods.get("ranked", true)), "no_fail": bool(mods.get("no_fail", false)), "speed": _speed,
+	})
+	SongLibrary.last_result = summary
+	if not _failed:
+		var tw := create_tween()
+		tw.tween_property(_music, "volume_db", -40.0, 1.5)
+	_show_results(summary, acc)
+
+
+func _show_results(summary: Dictionary, acc: float) -> void:
+	_results_overlay = _overlay_panel(760)
+	var v: VBoxContainer = _results_overlay.get_meta("box")
+	var grade := String(summary["grade"])
+	var top := HBoxContainer.new()
+	top.add_theme_constant_override("separation", 28)
+	top.alignment = BoxContainer.ALIGNMENT_CENTER
+	v.add_child(top)
+	top.add_child(UI.label(grade, 104, UI.grade_color(grade)))
+	var meta := VBoxContainer.new()
+	meta.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	top.add_child(meta)
+	meta.add_child(UI.label(str(song.get("title", "")), 26, P.ICE))
+	meta.add_child(UI.label("%s  ·  [%s]  ·  %.1f stars" % [song.get("artist", ""), song.get("version", ""), float(song.get("difficulty", 0))], 16, P.STEEL))
+	if _failed:
+		meta.add_child(UI.label("FAILED — no PP awarded", 18, P.CRIMSON))
+	elif summary["new_best"]:
+		meta.add_child(UI.label("NEW PERSONAL BEST", 18, P.GOLD))
+
+	var stats := GridContainer.new()
+	stats.columns = 4
+	stats.add_theme_constant_override("h_separation", 36)
+	stats.add_theme_constant_override("v_separation", 2)
+	v.add_child(stats)
+	for pair in [["SCORE", "%07d" % _score], ["ACCURACY", "%.2f%%" % (acc * 100.0)],
+			["MAX COMBO", "%dx" % _max_combo], ["PP", "%.1f" % float(summary["pp"])]]:
+		var cell := VBoxContainer.new()
+		cell.add_child(UI.label(pair[0], 13, P.STEEL))
+		cell.add_child(UI.label(pair[1], 24, P.ICE))
+		stats.add_child(cell)
+	var counts := UI.label("PERFECT %d   ·   GREAT %d   ·   OK %d   ·   MISS %d" % [_counts["perfect"], _counts["great"], _counts["ok"], _counts["miss"]], 16, P.STEEL)
+	counts.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	v.add_child(counts)
+
+	var rank_panel := PanelContainer.new()
+	rank_panel.add_theme_stylebox_override("panel", UI.glass_box(14, 0.6, 0.15))
+	v.add_child(rank_panel)
+	var rv := VBoxContainer.new()
+	rv.add_theme_constant_override("separation", 6)
+	rank_panel.add_child(rv)
+	var rrow := HBoxContainer.new()
+	rrow.add_theme_constant_override("separation", 12)
+	rv.add_child(rrow)
+	var new_tier: Dictionary = summary["new_tier"]
+	var old_tier: Dictionary = summary["old_tier"]
+	rrow.add_child(UI.tier_badge(new_tier, 16))
+	var delta := float(summary["new_total"]) - float(summary["old_total"])
+	rrow.add_child(UI.label("%s  (%+.1f)" % [UI.format_pp(float(summary["new_total"])), delta], 18, P.ICE))
+	rrow.add_child(UI.spacer())
+	var ranked: bool = summary["ranked"]
+	rrow.add_child(UI.label("RANKED" if ranked else "CASUAL — not counted", 14, P.CYAN if ranked else P.STEEL))
+	var start_v := float(old_tier["progress"]) if int(old_tier["index"]) == int(new_tier["index"]) else 0.0
+	var bar := UI.progress(start_v, new_tier["color"], 10)
+	rv.add_child(bar)
+	var next_text := "MAX TIER" if String(new_tier["next_name"]) == "" else "%.0f pp to %s" % [float(new_tier["to_next"]), new_tier["next_name"]]
+	if summary["tier_up"]:
+		next_text = "RANK UP!  " + next_text
+	rv.add_child(UI.label(next_text, 14, P.GOLD if summary["tier_up"] else P.STEEL))
+	var tw := create_tween()
+	tw.tween_property(bar, "value", float(new_tier["progress"]), 1.2).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT).set_delay(0.3)
+
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 14)
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	v.add_child(row)
+	var retry := UI.button("RETRY", 22, P.CYAN)
+	retry.custom_minimum_size.x = 200
+	retry.pressed.connect(func() -> void: retry_requested.emit())
+	row.add_child(retry)
+	var back := UI.button("SONG SELECT", 22)
+	back.custom_minimum_size.x = 220
+	back.pressed.connect(func() -> void: exit_requested.emit())
+	row.add_child(back)
+
+
+## Millisecond hit-error bar: zones for PERFECT / GREAT / OK and fading ticks.
+class HitErrorBar extends Control:
+	const PAL = preload("res://scripts/palette.gd")
+	var window := 0.13
+	var perfect := 0.05
+	var great := 0.09
+	var _ticks: Array = []   # [offset_s, color, age]
+
+	func _init() -> void:
+		mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+	func add_hit(offset_s: float, col: Color) -> void:
+		_ticks.append([offset_s, col, 0.0])
+		if _ticks.size() > 30:
+			_ticks.pop_front()
+
+	func _process(delta: float) -> void:
+		for t in _ticks:
+			t[2] += delta
+		while not _ticks.is_empty() and _ticks[0][2] > 3.0:
+			_ticks.pop_front()
+		queue_redraw()
+
+	func _draw() -> void:
+		var w := size.x
+		var h := size.y
+		var cx := w * 0.5
+		var sx := w * 0.5 / window
+		var mid := h * 0.5
+		draw_rect(Rect2(cx - window * sx, mid - 2, window * 2 * sx, 4), Color(PAL.STEEL, 0.35))
+		draw_rect(Rect2(cx - great * sx, mid - 2, great * 2 * sx, 4), Color(PAL.GOLD, 0.45))
+		draw_rect(Rect2(cx - perfect * sx, mid - 2, perfect * 2 * sx, 4), Color(PAL.CYAN, 0.6))
+		draw_rect(Rect2(cx - 1, 0, 2, h), Color(PAL.ICE, 0.8))
+		for t in _ticks:
+			var x := cx + clampf(t[0], -window, window) * sx
+			var c: Color = t[1]
+			draw_rect(Rect2(x - 1.5, 2, 3, h - 4), Color(c, clampf(1.0 - t[2] / 3.0, 0.0, 1.0)))

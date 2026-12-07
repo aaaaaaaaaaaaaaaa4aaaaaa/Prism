@@ -1,0 +1,501 @@
+#!/usr/bin/env python3
+"""Turn audio files into playable Prism 3x3 beatmaps.
+
+Pipeline per track:
+  1. pydub/ffmpeg decodes the source (mp3/ogg/...) and re-encodes a compact
+     96 kbps Vorbis `audio.ogg` for the game.
+  2. librosa estimates the global BPM + beat grid, splits harmonic/percussive
+     content and detects strong onsets in both.
+  3. Onsets are snapped to a 1/4-beat grid, thinned by local energy (calm parts
+     get fewer notes, choruses get streams) and capped in density.
+  4. Spectral centroid picks the row (y: 0 = bass, 1 = mid, 2 = high synth/vocal);
+     a phrase-based pattern generator picks columns (sweeps, corners, zig-zags,
+     ring spins and chorus jump streams) with anti-teleport limits between
+     rapid notes.
+  5. A star rating (1.0 - 10.0) is computed from note density and movement.
+
+When fetch_songs.py supplies an osu! difficulty (.osu), the note timestamps
+come from its [HitObjects] (human-mapped rhythm, thinned to the target
+density) and BPM/offset from its [TimingPoints]; the 3x3 positions are still
+generated fresh by the pattern engine below.
+
+Every track gets two difficulties (Normal + Hard), audio normalised to
+-14 LUFS with ffmpeg loudnorm, and game/beatmaps/manifest.json indexes all maps.
+
+Output: <out>/<slug>_<diff>/map.json + audio.ogg, <out>/manifest.json
+
+Usage:
+  python tools/generate_maps.py --input build/downloads --output game/beatmaps
+  python tools/generate_maps.py --input song.mp3 --output game/beatmaps
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import random
+import re
+import sys
+import tempfile
+import unicodedata
+from pathlib import Path
+
+AUDIO_EXTS = {".mp3", ".ogg", ".wav", ".flac", ".m4a", ".opus"}
+ANALYSIS_SR = 22050
+HOP = 512
+
+
+# --------------------------------------------------------------------------- helpers
+
+def slugify(text: str, fallback: str = "track") -> str:
+    text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode()
+    text = re.sub(r"[^a-zA-Z0-9]+", "_", text).strip("_").lower()
+    return text[:60] or fallback
+
+
+def parse_artist_title(stem: str) -> tuple[str, str]:
+    """'Artist - Title [extra]' -> (Artist, Title)."""
+    s = stem.replace("_", " ")
+    s = re.sub(r"\s+", " ", s).strip()
+    s = re.sub(r"\[(?!nightcore)[^\]]*\]", "", s, flags=re.I).strip()
+    for sep in (" - ", " – ", " — ", " -", "- "):
+        if sep in s:
+            a, t = s.split(sep, 1)
+            if a.strip() and t.strip():
+                return a.strip(), t.strip()
+    return "Unknown Artist", s or "Untitled"
+
+
+# --------------------------------------------------------------------------- patterns
+
+RING = [(0, 0), (1, 0), (2, 0), (2, 1), (2, 2), (1, 2), (0, 2), (0, 1)]  # border cells, loop
+CORNERS = [(0, 0), (2, 2), (0, 2), (2, 0)]
+
+
+def _cheb(a, b):
+    return max(abs(a[0] - b[0]), abs(a[1] - b[1]))
+
+
+def _step_toward(prev, target, max_step):
+    """Move from prev toward target by at most max_step cells on each axis."""
+    x = prev[0] + max(-max_step, min(max_step, target[0] - prev[0]))
+    y = prev[1] + max(-max_step, min(max_step, target[1] - prev[1]))
+    return (x, y)
+
+
+def assign_positions(times: list[float], y_hints: list[int], energy: list[float],
+                     bpm: float, seed: int = 0) -> list[tuple[int, int]]:
+    """Ergonomic Rhythia-style 3x3 placement.
+
+    times    – note times in seconds (sorted)
+    y_hints  – preferred row per note (0 bass .. 2 high)
+    energy   – 0..1 loudness context per note (drives pattern choice)
+    """
+    rng = random.Random(seed)
+    beat = 60.0 / max(bpm, 1.0)
+    out: list[tuple[int, int]] = []
+    prev = (1, 1)
+    pattern = "sweep"
+    phase = 0
+    direction = 1
+    phrase_left = 0
+    ring_i = rng.randrange(len(RING))
+
+    for i, t in enumerate(times):
+        gap = t - times[i - 1] if i else 10.0
+        e = energy[i]
+        hint = y_hints[i]
+
+        # Start a new phrase after a pause or when the current one is used up.
+        if phrase_left <= 0 or gap > beat * 1.9:
+            if e > 0.72:
+                choices = ["jumps", "zigzag", "ring", "corners"]
+                weights = [3, 3, 2, 2]
+            elif e > 0.4:
+                choices = ["sweep", "zigzag", "ring", "corners"]
+                weights = [3, 2, 2, 2]
+            else:
+                choices = ["sweep", "corners", "hold"]
+                weights = [4, 2, 1]
+            new = rng.choices(choices, weights)[0]
+            if new == pattern and rng.random() < 0.6:
+                new = rng.choices(choices, weights)[0]
+            pattern = new
+            phrase_left = rng.choice([4, 6, 8, 8])
+            phase = 0
+            direction = rng.choice([-1, 1])
+            # Continue the ring from the nearest border cell to avoid a jump.
+            ring_i = min(range(len(RING)), key=lambda k: _cheb(RING[k], prev))
+
+        if pattern == "sweep":
+            x = prev[0] + direction
+            if x < 0 or x > 2:
+                direction = -direction
+                x = prev[0] + direction
+            cand = (x, hint)
+        elif pattern == "zigzag":
+            x = prev[0] + direction
+            if x < 0 or x > 2:
+                direction = -direction
+                x = prev[0] + direction
+            y = 2 if prev[1] <= 1 and phase % 2 == 0 else 0
+            if hint == 1 and rng.random() < 0.3:
+                y = 1
+            cand = (x, y)
+        elif pattern == "ring":
+            ring_i = (ring_i + direction) % len(RING)
+            cand = RING[ring_i]
+        elif pattern == "corners":
+            # Corner on the side the sound lives on (low -> bottom row, high -> top).
+            row = 0 if hint == 0 else (2 if hint == 2 else rng.choice([0, 2]))
+            col = 2 if prev[0] <= 1 and phase % 2 == 0 else 0
+            if prev[0] == 1:
+                col = rng.choice([0, 2])
+            cand = (col, row)
+        elif pattern == "jumps":
+            col = 0 if prev[0] >= 1 else 2
+            cand = (col, hint)
+        else:  # hold: stay near the middle and follow the melody
+            cand = (1 if rng.random() < 0.6 else prev[0], hint)
+
+        # Anti-teleport limits between rapid notes.
+        if gap < 0.13:
+            cand = _step_toward(prev, cand, 1) if _cheb(prev, cand) > 1 else cand
+            if cand == prev and gap < 0.09:
+                pass  # stacked notes are fine for very fast bursts
+        elif gap < 0.2:
+            if _cheb(prev, cand) > 1:
+                cand = _step_toward(prev, cand, 1)
+        elif gap < 0.32:
+            if _cheb(prev, cand) > 2:
+                cand = _step_toward(prev, cand, 2)
+        # Avoid boring repeats on slower notes.
+        if cand == prev and gap >= 0.2:
+            cand = ((cand[0] + rng.choice([-1, 1])) % 3, cand[1])
+            if _cheb(prev, cand) > 1 and gap < 0.32:
+                cand = (1, cand[1])
+
+        cand = (max(0, min(2, cand[0])), max(0, min(2, cand[1])))
+        out.append(cand)
+        prev = cand
+        phase += 1
+        phrase_left -= 1
+    return out
+
+
+# --------------------------------------------------------------------------- difficulty
+
+def star_rating(notes: list[dict]) -> float:
+    """Objective 1.0 - 10.0 rating from density and cursor travel speed."""
+    if len(notes) < 2:
+        return 1.0
+    ts = [n["time_ms"] / 1000.0 for n in notes]
+    dur = max(ts[-1] - ts[0], 1.0)
+    nps = len(ts) / dur
+    # Peak density over 5 s windows.
+    peak = 0.0
+    j = 0
+    for i in range(len(ts)):
+        while ts[i] - ts[j] > 5.0:
+            j += 1
+        peak = max(peak, (i - j + 1) / 5.0)
+    # Movement speed in cells / second between consecutive notes.
+    speeds = []
+    for a, b in zip(notes, notes[1:]):
+        gap = (b["time_ms"] - a["time_ms"]) / 1000.0
+        if 0 < gap < 1.0:
+            d = math.hypot(b["x"] - a["x"], b["y"] - a["y"])
+            speeds.append(d / max(gap, 0.06))
+    speed = sum(speeds) / len(speeds) if speeds else 0.0
+    raw = 0.55 * nps + 0.2 * peak + 0.25 * speed
+    star = 1.0 + 9.0 * (1.0 - math.exp(-raw / 8.0))
+    return round(max(1.0, min(10.0, star)), 1)
+
+
+def build_map(title: str, artist: str, bpm: float, times: list[float],
+              positions: list[tuple[int, int]], duration_s: float,
+              preview_s: float | None = None, approach_ms: int = 750,
+              source: str | None = None, version: str = "Normal",
+              creator: str = "Prism Auto-Mapper", set_key: str | None = None,
+              offset_ms: int = 0) -> dict:
+    notes = [{"time_ms": int(round(t * 1000)), "x": int(p[0]), "y": int(p[1])}
+             for t, p in zip(times, positions)]
+    data = {
+        "title": title,
+        "artist": artist,
+        "version": version,
+        "creator": creator,
+        "set_key": set_key or slugify(f"{artist}_{title}"),
+        "bpm": round(float(bpm), 2),
+        "offset_ms": int(offset_ms),
+        "approach_time_ms": int(approach_ms),
+        "difficulty": star_rating(notes),
+        "duration_ms": int(round(duration_s * 1000)),
+        "preview_ms": int(round((preview_s if preview_s is not None else duration_s * 0.35) * 1000)),
+        "note_count": len(notes),
+        "notes": notes,
+    }
+    if source:
+        data["source"] = source
+    return data
+
+
+# --------------------------------------------------------------------------- analysis
+
+def load_features(wav_path: Path) -> dict:
+    """Audio features shared by both mapping modes."""
+    import librosa
+    import numpy as np
+
+    y, sr = librosa.load(str(wav_path), sr=ANALYSIS_SR, mono=True)
+    duration = len(y) / sr
+    if duration < 20:
+        raise ValueError(f"track too short ({duration:.1f}s)")
+    centroid = librosa.feature.spectral_centroid(y=y, sr=sr, hop_length=HOP)[0]
+    rms = librosa.feature.rms(y=y, hop_length=HOP)[0]
+    win = max(1, int(2.0 * sr / HOP))
+    rms_s = np.convolve(rms, np.ones(win) / win, mode="same")
+    lo, hi = np.percentile(rms_s, 10), np.percentile(rms_s, 95)
+    energy = np.clip((rms_s - lo) / max(hi - lo, 1e-9), 0, 1)
+    preview_frame = int(np.argmax(rms_s[: max(1, int(len(rms_s) * 0.8))]))
+    preview = max(0.0, librosa.frames_to_time(preview_frame, sr=sr, hop_length=HOP) - 4.0)
+    return {"y": y, "sr": sr, "duration": duration, "centroid": centroid,
+            "energy": energy, "preview": float(preview), "nframes": len(rms)}
+
+
+def _frame(feat: dict, t: float) -> int:
+    return int(min(max(t * feat["sr"] / HOP, 0), feat["nframes"] - 1))
+
+
+def hints_for(feat: dict, times: list[float]) -> tuple[list[int], list[float]]:
+    """Row per note from the spectral centroid (0 bass .. 2 high) + loudness context."""
+    import numpy as np
+
+    if not times:
+        return [], []
+    cvals = np.array([feat["centroid"][_frame(feat, t)] for t in times])
+    q1, q2 = np.percentile(cvals, [33, 66])
+    rows = [0 if c <= q1 else (1 if c <= q2 else 2) for c in cvals]
+    return rows, [float(feat["energy"][_frame(feat, t)]) for t in times]
+
+
+def onset_times(feat: dict) -> tuple[float, list[float]]:
+    """Detect BPM and strong onsets (used when there is no human .osu map)."""
+    import librosa
+    import numpy as np
+
+    y, sr, duration = feat["y"], feat["sr"], feat["duration"]
+    energy = feat["energy"]
+    y_h, y_p = librosa.effects.hpss(y)
+    env_p = librosa.onset.onset_strength(y=y_p, sr=sr, hop_length=HOP)
+    env_h = librosa.onset.onset_strength(y=y_h, sr=sr, hop_length=HOP)
+    tempo, beat_frames = librosa.beat.beat_track(onset_envelope=env_p, sr=sr, hop_length=HOP)
+    bpm = float(np.atleast_1d(tempo)[0]) if np.size(tempo) else 120.0
+    if not (60 <= bpm <= 220):
+        bpm = 120.0
+    while bpm < 90:  # prefer the fast interpretation (nightcore is fast)
+        bpm *= 2
+    beat_times = librosa.frames_to_time(beat_frames, sr=sr, hop_length=HOP)
+    period = 60.0 / bpm
+    if len(beat_times) >= 2:
+        grid = []
+        for a, b in zip(beat_times, beat_times[1:]):
+            for k in range(4):
+                grid.append(a + (b - a) * k / 4)
+        t = beat_times[-1]
+        while t < duration:
+            grid.append(t)
+            t += period / 4
+        t = beat_times[0] - period / 4
+        while t > 0:
+            grid.insert(0, t)
+            t -= period / 4
+        grid = np.array(grid)
+    else:
+        grid = np.arange(0, duration, period / 4)
+
+    def norm(v):
+        v = np.asarray(v, dtype=float)
+        hi = np.percentile(v, 99) if v.size else 1.0
+        return np.clip(v / max(hi, 1e-9), 0, 1)
+
+    env_pn, env_hn = norm(env_p), norm(env_h)
+    cands = []
+    for f in librosa.onset.onset_detect(onset_envelope=env_p, sr=sr, hop_length=HOP, units="frames"):
+        cands.append((librosa.frames_to_time(f, sr=sr, hop_length=HOP), float(env_pn[min(f, len(env_pn) - 1)])))
+    for f in librosa.onset.onset_detect(onset_envelope=env_h, sr=sr, hop_length=HOP, units="frames"):
+        cands.append((librosa.frames_to_time(f, sr=sr, hop_length=HOP), float(env_hn[min(f, len(env_hn) - 1)]) * 0.85))
+    for bt in beat_times:
+        cands.append((float(bt), 0.45 + 0.4 * float(env_pn[min(_frame(feat, bt), len(env_pn) - 1)])))
+    snapped: dict[float, float] = {}
+    for t, s in cands:
+        i = int(np.argmin(np.abs(grid - t)))
+        if abs(grid[i] - t) <= 0.07:
+            t = float(grid[i])
+        key = round(t, 3)
+        snapped[key] = max(snapped.get(key, 0.0), s)
+    chosen: list[float] = []
+    for t, s in sorted(snapped.items(), key=lambda kv: -kv[1]):
+        if s < 0.18 or t < 0.8 or t > duration - 0.5:
+            continue
+        e = float(energy[_frame(feat, t)])
+        gap = max(period / 4, 0.11) if e > 0.75 else max(period / 2, 0.16) if e > 0.45 else max(period, 0.28) if e > 0.15 else max(period * 2, 0.5)
+        if s < 0.35 and e < 0.3:
+            continue
+        if any(abs(t - c) < gap for c in chosen):
+            continue
+        chosen.append(t)
+    return bpm, sorted(chosen)
+
+
+# --------------------------------------------------------------------------- audio + io
+
+def encode_audio(src: Path, ogg_out: Path, wav_out: Path) -> None:
+    """96 kbps Vorbis normalised to -14 LUFS, plus a mono analysis wav."""
+    import subprocess
+
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(src), "-vn",
+                    "-af", "loudnorm=I=-14:TP=-1.5:LRA=11", "-ar", "44100", "-ac", "2",
+                    "-c:a", "libvorbis", "-b:a", "96k", str(ogg_out)], check=True)
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(ogg_out), "-ac", "1",
+                    "-ar", str(ANALYSIS_SR), str(wav_out)], check=True)
+
+
+def read_tags(path: Path) -> tuple[str | None, str | None]:
+    try:
+        import mutagen
+
+        f = mutagen.File(str(path), easy=True)
+        if f is None or not f.tags:
+            return None, None
+        return (f.tags.get("artist") or [None])[0], (f.tags.get("title") or [None])[0]
+    except Exception:
+        return None, None
+
+
+def collect_inputs(inp: Path) -> list[dict]:
+    if inp.is_file():
+        return [{"file": str(inp)}]
+    manifest = inp / "manifest.json"
+    if manifest.exists():
+        try:
+            entries = json.loads(manifest.read_text())
+            return [e for e in entries if Path(e.get("file", "")).exists()]
+        except (json.JSONDecodeError, OSError):
+            pass
+    return [{"file": str(p)} for p in sorted(inp.rglob("*")) if p.suffix.lower() in AUDIO_EXTS]
+
+
+DIFFICULTIES = [  # (name, min gap in beats, min gap seconds, max notes/sec)
+    ("Normal", 0.5, 0.22, 4),
+    ("Hard", 0.25, 0.11, 8),
+]
+
+
+def write_index(out: Path) -> list[dict]:
+    """game/beatmaps/manifest.json: one line per playable map, used to dedupe runs."""
+    rows = []
+    for mp in sorted(out.glob("*/map.json")):
+        try:
+            m = json.loads(mp.read_text())
+        except (OSError, ValueError):
+            continue
+        rows.append({"id": mp.parent.name, "set_key": m.get("set_key", mp.parent.name),
+                     "title": m.get("title"), "artist": m.get("artist"), "version": m.get("version", ""),
+                     "difficulty": m.get("difficulty"), "bpm": m.get("bpm"), "notes": len(m.get("notes", [])),
+                     "source": m.get("source", "")})
+    (out / "manifest.json").write_text(json.dumps(rows, indent=2, ensure_ascii=False))
+    return rows
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--input", "-i", default="build/downloads", help="audio file or folder (with optional manifest.json)")
+    ap.add_argument("--output", "-o", default="game/beatmaps", help="beatmap output root")
+    ap.add_argument("--approach", type=int, default=750, help="approach_time_ms written to each map")
+    ap.add_argument("--max-songs", type=int, default=50)
+    args = ap.parse_args(argv)
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from osu_format import main_bpm, object_rows, parse_osu, thin_times
+
+    inp, out = Path(args.input), Path(args.output)
+    out.mkdir(parents=True, exist_ok=True)
+    items = collect_inputs(inp) if inp.exists() else []
+    existing = {r["set_key"] for r in write_index(out)}
+    if not items:
+        print(f"[generate_maps] no audio found in {inp}; nothing to do (starter_track still ships).")
+        return 0
+
+    made = 0
+    for n, item in enumerate(items[: args.max_songs]):
+        src = Path(item["file"])
+        osu = None
+        if item.get("osu_file") and Path(item["osu_file"]).exists():
+            osu = parse_osu(Path(item["osu_file"]).read_text(encoding="utf-8", errors="replace"))
+            if not osu["objects"]:
+                osu = None
+        artist, title = item.get("artist"), item.get("title")
+        if not (artist and title):
+            ta, tt = read_tags(src)
+            pa, pt = parse_artist_title(src.stem)
+            artist, title = artist or ta or pa, title or tt or pt
+        set_key = slugify(f"{artist}_{title}", fallback=f"track_{n}")
+        if set_key in existing or set_key == "starter_track":
+            print(f"[generate_maps] SKIP {title}: already in {out}")
+            continue
+        existing.add(set_key)
+        written: list[Path] = []
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                ogg = Path(td) / "audio.ogg"
+                wav = Path(td) / "analysis.wav"
+                encode_audio(src, ogg, wav)
+                feat = load_features(wav)
+                if osu:
+                    bpm, _ = main_bpm(osu)  # object times are absolute, so offset_ms stays 0
+                    raw_times = [t / 1000.0 for t, *_ in osu["objects"]]
+                    mode = f"osu! [{osu['version']}]"
+                    preview = osu["preview_ms"] / 1000.0 if osu["preview_ms"] > 0 else feat["preview"]
+                else:
+                    bpm, raw_times = onset_times(feat)
+                    mode, preview = "audio onsets", feat["preview"]
+                beat = 60.0 / max(bpm, 1.0)
+                for d_i, (name, gap_beats, gap_s, nps) in enumerate(DIFFICULTIES):
+                    times = thin_times(raw_times, max(beat * gap_beats, gap_s), nps, start=0.6)
+                    if len(times) < 30:
+                        raise ValueError(f"only {len(times)} notes for {name}")
+                    rows, energy = hints_for(feat, times)
+                    if osu:  # blend the mapper's vertical placement with the spectrum
+                        orow = dict(zip([round(t / 1000.0, 3) for t, *_ in osu["objects"]], object_rows(osu)))
+                        rows = [orow.get(round(t, 3), r) if (k % 3 == 0) else r for k, (t, r) in enumerate(zip(times, rows))]
+                    positions = assign_positions(times, rows, energy, bpm, seed=n * 10 + d_i + 7)
+                    data = build_map(title, artist, bpm, times, positions, feat["duration"], preview,
+                                     args.approach, item.get("source"), version=name,
+                                     creator=item.get("creator") or "Prism Auto-Mapper", set_key=set_key)
+                    if item.get("license"):
+                        data["license"] = item["license"]
+                    dest = out / f"{set_key}_{name.lower()}"
+                    dest.mkdir(parents=True, exist_ok=True)
+                    written.append(dest)
+                    if d_i == 0:
+                        (dest / "audio.ogg").write_bytes(ogg.read_bytes())
+                    else:  # difficulties share one audio file to keep the APK small
+                        data["audio"] = f"../{written[0].name}/audio.ogg"
+                    (dest / "map.json").write_text(json.dumps(data, indent=2, ensure_ascii=False))
+                    print(f"[generate_maps] OK  {dest.name}: {data['note_count']} notes, {data['bpm']} BPM, "
+                          f"{data['difficulty']} stars ({mode})")
+            made += 1
+        except Exception as exc:  # one bad file must not break the build
+            print(f"[generate_maps] SKIP {src.name}: {exc}", file=sys.stderr)
+            for dest in written:
+                for f in dest.glob("*"):
+                    f.unlink(missing_ok=True)
+                dest.rmdir()
+    rows = write_index(out)
+    print(f"[generate_maps] generated {made} song(s); {len(rows)} map(s) indexed in {out / 'manifest.json'}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
