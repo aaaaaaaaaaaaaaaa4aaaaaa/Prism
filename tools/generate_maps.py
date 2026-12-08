@@ -43,7 +43,7 @@ import tempfile
 import unicodedata
 from pathlib import Path
 
-AUDIO_EXTS = {".mp3", ".ogg", ".wav", ".flac", ".m4a", ".opus"}
+AUDIO_EXTS = {".mp3", ".ogg", ".wav", ".flac", ".m4a", ".opus", ".mp4", ".aac"}
 ANALYSIS_SR = 22050
 HOP = 512
 
@@ -459,7 +459,22 @@ def collect_inputs(inp: Path) -> list[dict]:
             return [e for e in entries if Path(e.get("file", "")).exists()]
         except (json.JSONDecodeError, OSError):
             pass
-    return [{"file": str(p)} for p in sorted(inp.rglob("*")) if p.suffix.lower() in AUDIO_EXTS]
+    items = []
+    for p in sorted(inp.rglob("*")):
+        if p.suffix.lower() not in AUDIO_EXTS:
+            continue
+        item = {"file": str(p)}
+        side = p.with_suffix(".json")   # optional "<song>.json": title, artist, genre, source
+        if side.exists():
+            try:
+                meta = json.loads(side.read_text(encoding="utf-8"))
+                if isinstance(meta, dict):
+                    item.update({k: str(v) for k, v in meta.items()
+                                 if k in ("title", "artist", "genre", "source", "creator") and v})
+            except (json.JSONDecodeError, OSError) as exc:
+                print(f"[generate_maps] ignoring {side.name}: {exc}", file=sys.stderr)
+        items.append(item)
+    return items
 
 
 
