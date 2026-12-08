@@ -13,7 +13,9 @@ const StageScript = preload("res://scripts/stage.gd")
 const JoystickScript = preload("res://scripts/joystick.gd")
 
 enum State { PREROLL, PLAYING, FINISHED }
-enum NoteState { PENDING, HIT, MISSED }
+enum NoteState { PENDING, HIT, MISSED, HOLDING }
+
+const HOLD_RELEASE_GRACE := 0.15   # seconds the cursor may leave a hold before it breaks
 
 const CURSOR_LIMIT := 1.75
 const EARLY_TOLERANCE := 0.018
@@ -62,7 +64,11 @@ var _max_combo := 0
 var _acc_points := 0
 var _judged := 0
 var _health := 1.0
-var _counts := {"perfect": 0, "great": 0, "ok": 0, "miss": 0}
+var _counts := {"perfect": 0, "great": 0, "ok": 0, "miss": 0, "hold": 0, "hold_total": 0}
+var _total_judgments := 0
+var _hold_mesh := {}     # note index -> MeshInstance3D
+var _hold_out := {}      # note index -> seconds the cursor has been off the hold
+var _hidden := false
 
 var _music: AudioStreamPlayer
 var _hit_player: AudioStreamPlayer
@@ -96,8 +102,18 @@ func _ready() -> void:
 # ---------------------------------------------------------------- setup
 
 func _load_song() -> void:
+	var mirror := bool(mods.get("mirror", false))
+	_hidden = bool(mods.get("hidden", false))
 	for n in song.get("notes", []):
-		_notes.append(n)
+		var nn: Dictionary = n.duplicate()
+		if mirror:
+			nn["x"] = 2.0 - float(nn["x"])
+		_notes.append(nn)
+	_total_judgments = _notes.size()
+	for n in _notes:
+		if float(n.get("h", 0.0)) > 0.0:
+			_total_judgments += 1
+			_counts["hold_total"] += 1
 	_note_state.resize(_notes.size())
 	_note_state.fill(NoteState.PENDING)
 	_note_mesh.resize(_notes.size())
@@ -181,6 +197,10 @@ func _build_hud() -> void:
 		tags.append("NF")
 	if not is_equal_approx(_speed, 1.0):
 		tags.append("%.2fx" % _speed)
+	if mods.get("hidden", false):
+		tags.append("HD")
+	if mods.get("mirror", false):
+		tags.append("MR")
 	var title := UI.label("%s  ·  %s [%s]%s" % [song.get("title", ""), song.get("artist", ""),
 		song.get("version", ""), ("   " + " ".join(tags)) if not tags.is_empty() else ""], 15, P.STEEL)
 	info.add_child(title)
@@ -301,7 +321,7 @@ func _process(delta: float) -> void:
 	stage.update_fx(delta, t, _bpm)
 	_flash_rect.color = Color(P.CRIMSON, stage.miss_flash_amount() * 0.18)
 	_update_hud(t)
-	if _state == State.PLAYING and _finish_timer < 0.0 and _judged >= _notes.size():
+	if _state == State.PLAYING and _finish_timer < 0.0 and _judged >= _total_judgments:
 		_finish_timer = 1.4
 	if _finish_timer > 0.0:
 		_finish_timer -= delta
@@ -344,49 +364,112 @@ func _update_notes(t: float) -> void:
 		if _note_state[idx] != NoteState.PENDING:
 			continue
 		_note_mesh[idx] = stage.acquire_note()
+		if float(_notes[idx].get("h", 0.0)) > 0.0:
+			_hold_mesh[idx] = stage.acquire_hold()
 		_active.append(idx)
+	var delta := get_process_delta_time()
 	var i := 0
 	while i < _active.size():
 		var idx: int = _active[i]
 		var n: Dictionary = _notes[idx]
 		var nt: float = n["t"]
+		var h: float = float(n.get("h", 0.0))
 		var dt := t - nt
 		var npos := Vector2(float(n["x"]) - 1.0, float(n["y"]) - 1.0)
+		var on_note := absf(_cursor.x - npos.x) <= _hit_half and absf(_cursor.y - npos.y) <= _hit_half
 		if _note_state[idx] == NoteState.PENDING and _state == State.PLAYING:
-			if dt >= -EARLY_TOLERANCE and absf(_cursor.x - npos.x) <= _hit_half and absf(_cursor.y - npos.y) <= _hit_half:
+			if dt >= -EARLY_TOLERANCE and on_note:
 				_register_hit(idx, dt, npos)
 			elif dt > _hit_window:
 				_register_miss(idx)
+				if h > 0.0:
+					_judge_hold_tail(idx, false, npos)   # a missed head also loses the hold
+		elif _note_state[idx] == NoteState.HOLDING and _state == State.PLAYING:
+			if t >= nt + h:
+				_judge_hold_tail(idx, true, npos)
+			elif on_note:
+				_hold_out[idx] = 0.0
+			else:
+				_hold_out[idx] = float(_hold_out.get(idx, 0.0)) + delta
+				if _hold_out[idx] > HOLD_RELEASE_GRACE:
+					_judge_hold_tail(idx, false, npos)
 		var m: MeshInstance3D = _note_mesh[idx]
-		var remove := _note_state[idx] == NoteState.HIT
+		var state: int = _note_state[idx]
+		var remove := state == NoteState.HIT
 		if not remove:
-			var z: float = stage.SPAWN_Z * ((nt - t) / _approach)
-			var fade := smoothstep(0.0, 0.22, 1.0 - (nt - t) / _approach)
-			if _note_state[idx] == NoteState.MISSED:
-				fade *= clampf(1.0 - (dt - _hit_window) * 4.0, 0.0, 1.0) * 0.6
-				remove = fade <= 0.0 or z > 3.0
+			var holding := state == NoteState.HOLDING
+			var z: float = 0.0 if holding else stage.SPAWN_Z * ((nt - t) / _approach)
+			var progress := 1.0 - (nt - t) / _approach
+			var fade := smoothstep(0.0, 0.22, progress)
+			if _hidden and state == NoteState.PENDING:
+				fade *= 1.0 - smoothstep(0.5, 0.78, progress)
+			if state == NoteState.MISSED:
+				var since := (dt - _hit_window) if h <= 0.0 else (t - nt - h * 0.25)
+				fade *= clampf(1.0 - since * 4.0, 0.0, 1.0) * 0.6
+				remove = fade <= 0.0 or (h <= 0.0 and z > 3.0)
 			var ndir := Vector2.ZERO
 			if idx + 1 < _notes.size():
 				var nx: Dictionary = _notes[idx + 1]
 				ndir = Vector2(float(nx["x"]) - float(n["x"]), float(nx["y"]) - float(n["y"]))
-			stage.place_note(m, npos, z, fade, clampf(1.0 - absf(dt) * 10.0, 0.0, 1.0) * 0.5, ndir)
+			stage.place_note(m, npos, z, fade, (0.6 if holding else clampf(1.0 - absf(dt) * 10.0, 0.0, 1.0) * 0.5), ndir)
+			if _hold_mesh.has(idx):
+				var z_tail: float = minf(stage.SPAWN_Z * ((nt + h - t) / _approach), z)
+				stage.place_hold(_hold_mesh[idx], npos, z, z_tail, fade, holding)
 		if remove:
 			stage.release_note(m)
 			_note_mesh[idx] = null
+			_release_hold(idx)
 			_active.remove_at(i)
 		else:
 			i += 1
+
+
+func _release_hold(idx: int) -> void:
+	if _hold_mesh.has(idx):
+		stage.release_hold(_hold_mesh[idx])
+		_hold_mesh.erase(idx)
+	_hold_out.erase(idx)
+
+
+## Second judgement of a hold note: held to the end (perfect) or let go (miss).
+func _judge_hold_tail(idx: int, completed: bool, npos: Vector2) -> void:
+	_judged += 1
+	_hold_out.erase(idx)
+	if completed:
+		_note_state[idx] = NoteState.HIT
+		_counts["hold"] += 1
+		_combo += 1
+		_max_combo = maxi(_max_combo, _combo)
+		_acc_points += 300
+		_score += int(300 * (1.0 + minf(_combo, 100) / 100.0))
+		stage.hit_fx(npos)
+		if _hit_player.stream != null:
+			_hit_player.play()
+		_show_judgement("HOLD", P.GOLD)
+		_bump_combo()
+	else:
+		var was_holding: bool = _note_state[idx] == NoteState.HOLDING
+		_note_state[idx] = NoteState.MISSED
+		_counts["miss"] += 1
+		if was_holding:
+			_combo = 0
+			_combo_label.text = ""
+			stage.miss_fx()
+			if _haptics:
+				Input.vibrate_handheld(35)
+			_show_judgement("RELEASED", P.CRIMSON)
 
 
 func _clear_notes() -> void:
 	for idx in _active:
 		stage.release_note(_note_mesh[idx])
 		_note_mesh[idx] = null
+		_release_hold(idx)
 	_active.clear()
 
 
 func _register_hit(idx: int, dt: float, npos: Vector2) -> void:
-	_note_state[idx] = NoteState.HIT
+	_note_state[idx] = NoteState.HOLDING if float(_notes[idx].get("h", 0.0)) > 0.0 else NoteState.HIT
 	var late := absf(dt)
 	var value := 300
 	var text := "PERFECT"
@@ -450,7 +533,7 @@ func _update_hud(t: float) -> void:
 	_progress.value = clampf(t / dur, 0.0, 1.0)
 	_health_bar.value = lerpf(_health_bar.value, _health, 0.25)
 	if _counters_label.visible:
-		_counters_label.text = "MISSES %d\nNOTES %d/%d" % [_counts["miss"], _judged - int(_counts["miss"]), _notes.size()]
+		_counters_label.text = "MISSES %d\nNOTES %d/%d" % [_counts["miss"], _judged - int(_counts["miss"]), _total_judgments]
 
 
 func _accuracy() -> float:
@@ -483,8 +566,13 @@ func _on_music_finished() -> void:
 	if _state == State.FINISHED:
 		return
 	for idx in _notes.size():
+		var npos := Vector2(float(_notes[idx]["x"]) - 1.0, float(_notes[idx]["y"]) - 1.0)
 		if _note_state[idx] == NoteState.PENDING:
 			_register_miss(idx)
+			if float(_notes[idx].get("h", 0.0)) > 0.0:
+				_judge_hold_tail(idx, false, npos)
+		elif _note_state[idx] == NoteState.HOLDING:
+			_judge_hold_tail(idx, true, npos)
 	if _finish_timer < 0.0:
 		_finish_timer = 1.0
 
@@ -587,8 +675,10 @@ func restart_run() -> void:
 	_failed = false
 	_finish_timer = -1.0
 	_offsets.clear()
+	_hold_out.clear()
 	for k in _counts:
-		_counts[k] = 0
+		if k != "hold_total":
+			_counts[k] = 0
 	_music.stop()
 	_music.stream_paused = false
 	_music.pitch_scale = _speed
@@ -633,6 +723,34 @@ func _pause() -> void:
 	var quit := UI.button("SONG SELECT", 20)
 	quit.pressed.connect(func() -> void: exit_requested.emit())
 	v.add_child(quit)
+	# Quick tweaks without leaving the run.
+	v.add_child(UI.section_title("Quick settings"))
+	var sens_row := HBoxContainer.new()
+	sens_row.add_theme_constant_override("separation", 10)
+	v.add_child(sens_row)
+	sens_row.add_child(UI.label("Sensitivity", 15, P.STEEL))
+	var sens := HSlider.new()
+	sens.min_value = 0.5
+	sens.max_value = 3.0
+	sens.step = 0.05
+	sens.value = Settings.sensitivity()
+	sens.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sens.custom_minimum_size = Vector2(0, 36)
+	sens.focus_mode = Control.FOCUS_NONE
+	var sens_l := UI.label("%.2fx" % sens.value, 15, P.ICE)
+	sens.value_changed.connect(func(val: float) -> void:
+		Settings.set_value("controls/sensitivity", val)
+		sens_l.text = "%.2fx" % val)
+	sens_row.add_child(sens)
+	sens_row.add_child(sens_l)
+	if _mode == Settings.ControlMode.JOYSTICK:
+		var side := UI.chip("Joystick: %s side" % ("Left" if int(Settings.get_value("controls/joy_side")) == 0 else "Right"), true, P.CYAN, 15)
+		side.toggle_mode = false
+		side.pressed.connect(func() -> void:
+			Settings.set_value("controls/joy_side", 1 - int(Settings.get_value("controls/joy_side")))
+			_joy.configure()
+			side.text = "Joystick: %s side" % ("Left" if int(Settings.get_value("controls/joy_side")) == 0 else "Right"))
+		v.add_child(side)
 
 
 func _resume() -> void:
@@ -678,7 +796,8 @@ func _finish() -> void:
 	var summary: Dictionary = ProfileManager.record_run({
 		"map_id": song.get("id", ""), "title": song.get("title", ""), "artist": song.get("artist", ""),
 		"version": song.get("version", ""), "stars": float(song.get("difficulty", 1.0)),
-		"accuracy": acc, "score": _score, "max_combo": _max_combo, "total_notes": _notes.size(),
+		"accuracy": acc, "score": _score, "max_combo": _max_combo, "total_notes": _total_judgments, "hidden": _hidden,
+		"holds_completed": int(_counts["hold"]), "genre": song.get("genre", ""),
 		"hits": hits, "misses": int(_counts["miss"]), "failed": _failed,
 		"ranked": bool(mods.get("ranked", true)), "no_fail": bool(mods.get("no_fail", false)), "speed": _speed,
 	})
@@ -703,6 +822,8 @@ func _show_results(summary: Dictionary, acc: float) -> void:
 	top.add_child(meta)
 	meta.add_child(UI.label(str(song.get("title", "")), 26, P.ICE))
 	meta.add_child(UI.label("%s  ·  [%s]  ·  %.1f stars" % [song.get("artist", ""), song.get("version", ""), float(song.get("difficulty", 0))], 16, P.STEEL))
+	for ach in summary.get("unlocked", []):
+		meta.add_child(UI.label("ACHIEVEMENT UNLOCKED: %s" % ach, 16, P.GOLD))
 	if _failed:
 		meta.add_child(UI.label("FAILED — no PP awarded", 18, P.CRIMSON))
 	elif summary["new_best"]:
@@ -730,7 +851,8 @@ func _show_results(summary: Dictionary, acc: float) -> void:
 			vsum += (o - mean) * (o - mean)
 		var ur := sqrt(vsum / _offsets.size()) * 10000.0
 		timing = "      AVG %+d ms  ·  UR %.0f" % [roundi(mean * 1000.0), ur]
-	var counts := UI.label("PERFECT %d   ·   GREAT %d   ·   OK %d   ·   MISS %d%s" % [_counts["perfect"], _counts["great"], _counts["ok"], _counts["miss"], timing], 16, P.STEEL)
+	var holds_txt := "   ·   HOLDS %d/%d" % [_counts["hold"], _counts["hold_total"]] if int(_counts["hold_total"]) > 0 else ""
+	var counts := UI.label("PERFECT %d   ·   GREAT %d   ·   OK %d   ·   MISS %d%s%s" % [_counts["perfect"], _counts["great"], _counts["ok"], _counts["miss"], holds_txt, timing], 15, P.STEEL)
 	counts.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	v.add_child(counts)
 

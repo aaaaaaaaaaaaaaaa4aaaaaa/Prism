@@ -19,7 +19,9 @@ come from its [HitObjects] (human-mapped rhythm, thinned to the target
 density) and BPM/offset from its [TimingPoints]; the 3x3 positions are still
 generated fresh by the pattern engine below.
 
-Every track gets two difficulties (Normal + Hard), audio normalised to
+Every track gets four difficulties (Easy, Medium, Hard and Tech; Tech uses
+slider ends/repeats for irregular rhythm and off-grid half-cell positions;
+long sliders become hold notes), audio normalised to
 -14 LUFS with ffmpeg loudnorm, a cover.jpg (the song's artwork, or a procedural
 neon cover when it has none), and game/beatmaps/manifest.json indexes all maps.
 
@@ -184,6 +186,70 @@ def assign_positions(times: list[float], y_hints: list[int], energy: list[float]
     return out
 
 
+TECH_PATTERNS = ["micro_spiral", "half_zigzag", "cross_jumps", "snake", "reversal"]
+
+
+def assign_positions_tech(times: list[float], y_hints: list[int], energy: list[float],
+                          bpm: float, seed: int = 0) -> list[tuple[float, float]]:
+    """Technical placement: off-grid (half-cell) positions, tight micro spirals,
+    direction reversals, snake paths and cross jumps. Coordinates stay in [0, 2]."""
+    rng = random.Random(seed * 31 + 5)
+    beat = 60.0 / max(bpm, 1.0)
+    out: list[tuple[float, float]] = []
+    px, py = 1.0, 1.0
+    pattern, left, k = "snake", 0, 0
+    cx, cy, ang, direction = 1.0, 1.0, 0.0, 1
+    for i, t in enumerate(times):
+        gap = t - times[i - 1] if i else 10.0
+        if left <= 0 or gap > beat * 1.9:
+            pattern = rng.choice(TECH_PATTERNS if energy[i] > 0.35 else ["snake", "half_zigzag", "micro_spiral"])
+            left = rng.choice([4, 6, 8])
+            k = 0
+            cx = min(1.5, max(0.5, px + rng.choice([-0.5, 0.0, 0.5])))
+            cy = min(1.5, max(0.5, py + rng.choice([-0.5, 0.0, 0.5])))
+            ang = rng.random() * math.tau
+            direction = rng.choice([-1, 1])
+        if pattern == "micro_spiral":
+            ang += direction * math.tau / 6
+            r = 0.5 + 0.15 * (k % 2)
+            nx, ny = cx + math.cos(ang) * r, cy + math.sin(ang) * r
+        elif pattern == "half_zigzag":
+            nx = px + 0.5 * direction
+            if nx < 0 or nx > 2:
+                direction = -direction
+                nx = px + 0.5 * direction
+            ny = (y_hints[i] if k % 2 == 0 else 1) * 1.0 + (0.5 if k % 2 else 0.0) * (1 if py < 1 else -1)
+        elif pattern == "cross_jumps":
+            corners = [(0.0, 0.0), (2.0, 2.0), (2.0, 0.0), (0.0, 2.0)]
+            nx, ny = corners[k % 4] if gap >= 0.24 else (px + (0.5 if px < 1 else -0.5), py)
+        elif pattern == "reversal":
+            step = 0.5 if gap < 0.2 else 1.0
+            sign = 1 if (k // 2) % 2 == 0 else -1
+            nx, ny = px + step * sign * direction, py + (0.5 if k % 3 == 0 else 0.0) * sign
+        else:  # snake: wander through the half-grid, biased toward the spectral row
+            target_y = y_hints[i] * 1.0
+            nx = px + rng.choice([-0.5, 0.5])
+            ny = py + max(-0.5, min(0.5, target_y - py))
+        nx = round(min(2.0, max(0.0, nx)) * 2) / 2
+        ny = round(min(2.0, max(0.0, ny)) * 2) / 2
+        # Anti-teleport for rapid notes: at most 0.75 cells apart under 180 ms.
+        d = math.hypot(nx - px, ny - py)
+        limit = 0.75 if gap < 0.18 else (1.6 if gap < 0.3 else 3.0)
+        if d > limit and d > 0:
+            nx = round((px + (nx - px) * limit / d) * 2) / 2
+            ny = round((py + (ny - py) * limit / d) * 2) / 2
+            if math.hypot(nx - px, ny - py) > limit:  # rounding can overshoot: one half-cell step
+                nx = px + math.copysign(0.5, nx - px) if nx != px else px
+                ny = py + math.copysign(0.5, ny - py) if ny != py else py
+        if (nx, ny) == (px, py) and gap >= 0.15:
+            nx = round(min(2.0, max(0.0, px + (0.5 if px < 1.5 else -0.5))) * 2) / 2
+        out.append((nx, ny))
+        px, py = nx, ny
+        k += 1
+        left -= 1
+    return out
+
+
 # --------------------------------------------------------------------------- difficulty
 
 def star_rating(notes: list[dict]) -> float:
@@ -208,7 +274,9 @@ def star_rating(notes: list[dict]) -> float:
             d = math.hypot(b["x"] - a["x"], b["y"] - a["y"])
             speeds.append(d / max(gap, 0.06))
     speed = sum(speeds) / len(speeds) if speeds else 0.0
-    raw = 0.55 * nps + 0.2 * peak + 0.25 * speed
+    hold_s = sum(n.get("hold_ms", 0) for n in notes) / 1000.0
+    off_grid = sum(1 for n in notes if float(n["x"]) % 1 or float(n["y"]) % 1) / len(notes)
+    raw = 0.55 * nps + 0.2 * peak + 0.25 * speed + 0.6 * hold_s / dur + 1.2 * off_grid
     star = 1.0 + 9.0 * (1.0 - math.exp(-raw / 8.0))
     return round(max(1.0, min(10.0, star)), 1)
 
@@ -218,9 +286,16 @@ def build_map(title: str, artist: str, bpm: float, times: list[float],
               preview_s: float | None = None, approach_ms: int = 750,
               source: str | None = None, version: str = "Normal",
               creator: str = "Prism Auto-Mapper", set_key: str | None = None,
-              offset_ms: int = 0) -> dict:
-    notes = [{"time_ms": int(round(t * 1000)), "x": int(p[0]), "y": int(p[1])}
-             for t, p in zip(times, positions)]
+              offset_ms: int = 0, holds: list[float] | None = None) -> dict:
+    notes = []
+    for i, (t, p) in enumerate(zip(times, positions)):
+        x, y = p
+        n = {"time_ms": int(round(t * 1000)),
+             "x": int(x) if float(x).is_integer() else round(float(x), 2),
+             "y": int(y) if float(y).is_integer() else round(float(y), 2)}
+        if holds and holds[i] > 0:
+            n["hold_ms"] = int(round(holds[i] * 1000))
+        notes.append(n)
     data = {
         "title": title,
         "artist": artist,
@@ -387,10 +462,6 @@ def collect_inputs(inp: Path) -> list[dict]:
     return [{"file": str(p)} for p in sorted(inp.rglob("*")) if p.suffix.lower() in AUDIO_EXTS]
 
 
-DIFFICULTIES = [  # (name, min gap in beats, min gap seconds, max notes/sec)
-    ("Normal", 0.5, 0.22, 4),
-    ("Hard", 0.25, 0.11, 8),
-]
 
 
 def cover_bytes(item: dict, set_key: str) -> bytes:
@@ -430,7 +501,7 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
 
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from osu_format import main_bpm, object_rows, parse_osu, thin_times
+    from osu_format import DIFFICULTIES, build_events, main_bpm, object_rows, parse_osu
 
     inp, out = Path(args.input), Path(args.output)
     out.mkdir(parents=True, exist_ok=True)
@@ -473,19 +544,29 @@ def main(argv: list[str] | None = None) -> int:
                 else:
                     bpm, raw_times = onset_times(feat)
                     mode, preview = "audio onsets", feat["preview"]
-                beat = 60.0 / max(bpm, 1.0)
-                for d_i, (name, gap_beats, gap_s, nps) in enumerate(DIFFICULTIES):
-                    times = thin_times(raw_times, max(beat * gap_beats, gap_s), nps, start=0.6)
-                    if len(times) < 30:
-                        raise ValueError(f"only {len(times)} notes for {name}")
+                if not osu:
+                    # Fake an osu!-like object list from the onsets so the same recipes apply.
+                    osu = {"objects": [(t * 1000.0, 256, 192, 1, t * 1000.0, 1) for t in raw_times]}
+                orow = dict(zip([round(o[0] / 1000.0, 3) for o in osu["objects"]], object_rows(osu))) if "timing" in osu else {}
+                for d_i, spec in enumerate(DIFFICULTIES):
+                    name = spec[0]
+                    events = build_events(osu, bpm, spec)
+                    times = [e[0] for e in events]
+                    holds = [e[1] for e in events]
+                    if len(times) < 24:
+                        print(f"[generate_maps]   ({name}: only {len(times)} notes, skipped)")
+                        continue
                     rows, energy = hints_for(feat, times)
-                    if osu:  # blend the mapper's vertical placement with the spectrum
-                        orow = dict(zip([round(t / 1000.0, 3) for t, *_ in osu["objects"]], object_rows(osu)))
+                    if orow:  # blend the mapper's vertical placement with the spectrum
                         rows = [orow.get(round(t, 3), r) if (k % 3 == 0) else r for k, (t, r) in enumerate(zip(times, rows))]
-                    positions = assign_positions(times, rows, energy, bpm, seed=n * 10 + d_i + 7)
+                    if spec[6]:
+                        positions = assign_positions_tech(times, rows, energy, bpm, seed=n * 10 + d_i + 7)
+                    else:
+                        positions = assign_positions(times, rows, energy, bpm, seed=n * 10 + d_i + 7)
                     data = build_map(title, artist, bpm, times, positions, feat["duration"], preview,
-                                     args.approach, item.get("source"), version=name,
-                                     creator=item.get("creator") or "Prism Auto-Mapper", set_key=set_key)
+                                     spec[5], item.get("source"), version=name,
+                                     creator=item.get("creator") or "Prism Auto-Mapper", set_key=set_key,
+                                     holds=holds)
                     if item.get("license"):
                         data["license"] = item["license"]
                     for k in ("genre", "artist_unicode", "title_unicode", "song_source", "tags"):
@@ -493,17 +574,20 @@ def main(argv: list[str] | None = None) -> int:
                             data[k] = item[k]
                     dest = out / f"{set_key}_{name.lower()}"
                     dest.mkdir(parents=True, exist_ok=True)
-                    written.append(dest)
-                    if d_i == 0:
+                    if not written:
                         (dest / "audio.ogg").write_bytes(ogg.read_bytes())
                         (dest / "cover.jpg").write_bytes(cover_bytes(item, set_key))
                         data["cover"] = "cover.jpg"
                     else:  # difficulties share one audio file + cover to keep the APK small
                         data["audio"] = f"../{written[0].name}/audio.ogg"
                         data["cover"] = f"../{written[0].name}/cover.jpg"
-                    (dest / "map.json").write_text(json.dumps(data, indent=2, ensure_ascii=False))
-                    print(f"[generate_maps] OK  {dest.name}: {data['note_count']} notes, {data['bpm']} BPM, "
-                          f"{data['difficulty']} stars ({mode})")
+                    written.append(dest)
+                    (dest / "map.json").write_text(json.dumps(data, indent=1, ensure_ascii=False))
+                    n_holds = sum(1 for h in holds if h > 0)
+                    print(f"[generate_maps] OK  {dest.name}: {data['note_count']} notes ({n_holds} holds), "
+                          f"{data['bpm']} BPM, {data['difficulty']} stars ({mode})")
+                if not written:
+                    raise ValueError("no difficulty had enough notes")
             made += 1
         except Exception as exc:  # one bad file must not break the build
             print(f"[generate_maps] SKIP {src.name}: {exc}", file=sys.stderr)

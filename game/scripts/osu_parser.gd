@@ -6,7 +6,7 @@ static func parse(text: String) -> Dictionary:
 	var section := ""
 	var kv := {"General": {}, "Metadata": {}, "Difficulty": {}}
 	var timing: Array = []    # [time_ms, beat_length, uninherited]
-	var objects: Array = []   # [time_ms, x, y, type]
+	var objects: Array = []   # [time_ms, x, y, type, end_ms, slides, pixel_length]
 	var background := ""
 	for raw in text.split("\n"):
 		var line := raw.strip_edges()
@@ -32,8 +32,19 @@ static func parse(text: String) -> Dictionary:
 		elif section == "HitObjects":
 			var p := line.split(",")
 			if p.size() >= 4 and p[2].is_valid_float():
-				objects.append([p[2].to_float(), int(p[0].to_float()), int(p[1].to_float()), p[3].to_int()])
+				var t := p[2].to_float()
+				var typ := p[3].to_int()
+				var end_t := t
+				var slides := 1
+				var length := 0.0
+				if typ & 2 and p.size() >= 8:
+					slides = maxi(1, p[6].to_int())
+					length = p[7].to_float()
+				elif typ & 8 and p.size() >= 6:
+					end_t = p[5].to_float()
+				objects.append([t, int(p[0].to_float()), int(p[1].to_float()), typ, end_t, slides, length])
 	objects.sort_custom(func(a: Array, b: Array) -> bool: return a[0] < b[0])
+	_slider_ends(objects, timing, String(kv["Difficulty"].get("SliderMultiplier", "1.4")).to_float())
 	var g: Dictionary = kv["General"]
 	var m: Dictionary = kv["Metadata"]
 	var d: Dictionary = kv["Difficulty"]
@@ -55,6 +66,27 @@ static func parse(text: String) -> Dictionary:
 		"timing": timing,
 		"objects": objects,
 	}
+
+
+## Slider end = start + length / (multiplier * 100 * SV) * beatLength * slides.
+static func _slider_ends(objects: Array, timing: Array, multiplier: float) -> void:
+	if multiplier <= 0.0:
+		multiplier = 1.4
+	for o in objects:
+		if not (int(o[3]) & 2) or float(o[6]) <= 0.0:
+			continue
+		var t: float = o[0]
+		var bl := 500.0
+		var sv := 1.0
+		for tp in timing:
+			if float(tp[0]) > t + 1.0:
+				break
+			if tp[2]:
+				bl = tp[1]
+				sv = 1.0
+			elif float(tp[1]) < 0.0:
+				sv = clampf(-100.0 / float(tp[1]), 0.1, 10.0)
+		o[4] = t + float(o[6]) / (multiplier * 100.0 * sv) * bl * float(o[5])
 
 
 ## [bpm, offset_ms] of the red timing point that lasts the longest.

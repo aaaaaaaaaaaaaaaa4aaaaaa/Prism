@@ -1,4 +1,4 @@
-// Cursor skins: 0 Prism Orb, 1 Soft Glow, 2 Crisp Dot (@2x), 3 Star. Custom images use cursor_image.gdshader.
+// Cursor skins: 0 Prism Orb, 1 Soft Glow, 2 Crisp Dot (@2x), 3 Star, 4 Ring, 5 Crosshair. Custom images use cursor_image.gdshader.
 shader_type spatial;
 render_mode unshaded, cull_disabled, depth_draw_never, depth_test_disabled, blend_add;
 
@@ -23,6 +23,13 @@ void fragment() {
 		float radius = mix(0.28, 0.66, pow(k, 3.0));
 		float star = smoothstep(0.04, 0.0, r - radius);
 		col = core_color.rgb * star * 1.3 + rim_color.rgb * exp(-r * 3.5) * 0.35;
+	} else if (style == 4) {   // ring
+		float ring = smoothstep(0.06, 0.0, abs(r - 0.55));
+		col = core_color.rgb * ring * 1.3 + core_color.rgb * smoothstep(0.1, 0.0, r) * 1.2;
+	} else if (style == 5) {   // crosshair
+		vec2 a = abs(p) * 2.0;
+		float bars = smoothstep(0.05, 0.0, min(a.x, a.y)) * step(0.2, max(a.x, a.y)) * step(max(a.x, a.y), 0.8);
+		col = core_color.rgb * bars * 1.3 + rim_color.rgb * smoothstep(0.07, 0.0, r) * 1.2;
 	} else {                   // prism orb
 		float core = smoothstep(0.42, 0.3, r);
 		float rim = smoothstep(0.12, 0.0, abs(r - 0.52));

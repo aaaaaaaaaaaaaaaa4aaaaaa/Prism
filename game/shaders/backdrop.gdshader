@@ -9,6 +9,9 @@ uniform vec4 gold : source_color = vec4(1.0, 0.902, 0.0, 1.0);
 uniform float chevron = 0.0;
 uniform float rays = 0.0;
 uniform float nebula = 0.0;
+uniform float stars = 0.0;
+uniform float aurora = 0.0;
+uniform float hexgrid = 0.0;
 uniform float image_on = 0.0;
 uniform sampler2D image_tex : source_color, filter_linear;
 uniform vec2 image_size = vec2(1.0);
@@ -50,8 +53,44 @@ void fragment() {
 		float n2 = fbm(p * 4.0 - vec2(t * 0.02, 0.0) + n);
 		vec3 neb = mix(vec3(0.16, 0.05, 0.35), magenta.rgb * 0.5, n2) * smoothstep(0.35, 0.9, n);
 		neb += cyan.rgb * pow(n2, 4.0) * 0.35;
-		float stars = step(0.996, hash(floor(uv * res / 2.0))) * 0.8;
-		col += neb * 0.75 + vec3(stars);
+		float sparkle = step(0.996, hash(floor(uv * res / 2.0))) * 0.8;
+		col += neb * 0.75 + vec3(sparkle);
+	}
+	if (stars > 0.5) {
+		// Starfield warp: points rushing outward from the centre, stretching as they speed up.
+		float a = atan(p.y, p.x) / 6.2831853 + 0.5;
+		float r = length(p);
+		float lanes = 90.0;
+		float lane = floor(a * lanes);
+		float h = hash(vec2(lane, 3.7));
+		float z = fract(h * 7.0 + t * (0.12 + h * 0.25));
+		float rr = 0.04 + z * z * 1.3;
+		float lane_pos = abs(fract(a * lanes) - 0.5);
+		float star = smoothstep(0.02 + z * 0.08, 0.0, abs(r - rr)) * smoothstep(0.25, 0.0, lane_pos) * step(0.55, h);
+		col += mix(cyan.rgb, vec3(1.0), 0.65) * star * z * 1.4;
+	}
+	if (aurora > 0.5) {
+		float band = 0.0;
+		for (int i = 0; i < 3; i++) {
+			float fi = float(i);
+			float y = 0.18 + 0.12 * fi + 0.07 * sin(p.x * (2.0 + fi) + t * (0.3 + 0.1 * fi)) + 0.03 * sin(p.x * 7.0 - t);
+			band += exp(-pow((p.y + y) * 9.0, 2.0)) * (0.6 - 0.15 * fi);
+		}
+		vec3 ac = mix(vec3(0.15, 1.0, 0.6), magenta.rgb, 0.5 + 0.5 * sin(p.x * 1.5 + t * 0.2));
+		col += ac * band * 0.35 * (0.8 + pulse * 0.3);
+	}
+	if (hexgrid > 0.5) {
+		vec2 q = p * 9.0;
+		q.y += t * 0.25;
+		vec2 r2 = vec2(1.0, 1.7320508);
+		vec2 h2 = r2 * 0.5;
+		vec2 ga = mod(q, r2) - h2;
+		vec2 gb = mod(q - h2, r2) - h2;
+		vec2 g = dot(ga, ga) < dot(gb, gb) ? ga : gb;
+		vec2 ag = abs(g);
+		float hexd = max(dot(ag, normalize(vec2(1.0, 1.7320508))), ag.x);
+		float edge = smoothstep(0.03, 0.0, abs(hexd - 0.46));
+		col += cyan.rgb * edge * 0.12 * (0.6 + 0.4 * smoothstep(1.0, 0.2, length(p)));
 	}
 	if (chevron > 0.5) {
 		vec2 q = p * 7.0;

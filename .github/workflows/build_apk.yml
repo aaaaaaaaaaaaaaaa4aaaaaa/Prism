@@ -97,6 +97,17 @@ jobs:
           if [ -n "$SONG_QUERY" ]; then args+=(--query "$SONG_QUERY"); fi
           python tools/fetch_songs.py "${args[@]}"
 
+      - name: Build the in-app song library catalog (~500 songs, metadata only)
+        continue-on-error: true
+        timeout-minutes: 15
+        env:
+          MIN_BPM: ${{ github.event.inputs.min_bpm || '140' }}
+          MAX_BPM: ${{ github.event.inputs.max_bpm || '300' }}
+        run: |
+          python tools/fetch_songs.py --catalog 500 --limit 0 --min-bpm "$MIN_BPM" --max-bpm "$MAX_BPM" \
+            --catalog-out game/data/catalog.json
+          python -c "import json; print(len(json.load(open('game/data/catalog.json'))['songs']), 'songs in catalog')"
+
       - name: Generate beatmaps + covers (osu! timing or librosa, -14 LUFS)
         continue-on-error: true
         timeout-minutes: 45

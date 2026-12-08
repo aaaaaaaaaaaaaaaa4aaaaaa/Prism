@@ -7,13 +7,16 @@ config_version=5
 
 config/name="Prism"
 config/description="Neon 3x3 tunnel aim-rhythm game."
-config/version="2.0.0"
+config/version="4.0.0"
 run/main_scene="res://scenes/main.tscn"
 config/features=PackedStringArray("4.3", "Mobile")
 config/icon="res://icons/icon.png"
 config/quit_on_go_back=false
 boot_splash/bg_color=Color(0.0352941, 0.0392157, 0.0588235, 1)
-boot_splash/show_image=false
+boot_splash/show_image=true
+boot_splash/image="res://icons/icon_fg_432.png"
+boot_splash/fullsize=false
+boot_splash/use_filter=true
 run/low_processor_mode=false
 
 [autoload]
@@ -21,6 +24,7 @@ run/low_processor_mode=false
 Settings="*res://scripts/SettingsManager.gd"
 ProfileManager="*res://scripts/ProfileManager.gd"
 SongLibrary="*res://scripts/song_library.gd"
+UiFx="*res://scripts/ui_fx.gd"
 
 [display]
 

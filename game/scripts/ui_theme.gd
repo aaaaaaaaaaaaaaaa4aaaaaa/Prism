@@ -5,19 +5,23 @@ const P = preload("res://scripts/palette.gd")
 const Icon = preload("res://scripts/icon.gd")
 const Rank = preload("res://scripts/RankCalculator.gd")
 
+const FONT_BODY := preload("res://fonts/Inter-Medium.ttf")
+const FONT_DISPLAY := preload("res://fonts/InterDisplay-Bold.ttf")
+
 const DIFF_STOPS := [
 	[1.0, Color("2ee59d")], [3.0, Color("00f0ff")], [4.5, Color("ffe600")],
 	[6.0, Color("ff2a85")], [7.5, Color("a54bff")], [9.0, Color("ff334b")],
 ]
 
 
-static func glass_box(radius: int = 18, alpha: float = 0.8, border_alpha: float = 0.25) -> StyleBoxFlat:
+static func glass_box(radius: int = 20, alpha: float = 0.8, border_alpha: float = 0.25) -> StyleBoxFlat:
 	var sb := StyleBoxFlat.new()
 	sb.bg_color = Color(P.PANEL_SOLID, alpha)
-	sb.border_color = Color(P.CYAN, border_alpha)
+	sb.border_color = Color(P.CYAN, border_alpha * 0.8)
 	sb.set_border_width_all(1)
 	sb.set_corner_radius_all(radius)
 	sb.anti_aliasing = true
+	sb.corner_detail = 10
 	sb.content_margin_left = 18
 	sb.content_margin_right = 18
 	sb.content_margin_top = 12
@@ -51,8 +55,26 @@ static func flat_box(color: Color, radius: int = 0, margin: int = 0) -> StyleBox
 	return sb
 
 
+## Glass panel with a soft drop shadow for depth.
+static func card_box(radius: int = 22, alpha: float = 0.82) -> StyleBoxFlat:
+	var sb := glass_box(radius, alpha, 0.18)
+	sb.shadow_color = Color(0, 0, 0, 0.38)
+	sb.shadow_size = 16
+	sb.shadow_offset = Vector2(0, 6)
+	return sb
+
+
+## Letter-spaced bold display font for big headings.
+static func display_font(spacing: int = 0) -> FontVariation:
+	var fv := FontVariation.new()
+	fv.base_font = FONT_DISPLAY
+	fv.spacing_glyph = spacing
+	return fv
+
+
 static func make_theme() -> Theme:
 	var th := Theme.new()
+	th.default_font = FONT_BODY
 	th.default_font_size = 20
 	th.set_color("font_color", "Label", P.ICE)
 
@@ -89,8 +111,8 @@ static func make_theme() -> Theme:
 	th.set_icon("checked_disabled", "CheckButton", switch_texture(true))
 	th.set_icon("unchecked_disabled", "CheckButton", switch_texture(false))
 
-	th.set_stylebox("panel", "PanelContainer", glass_box())
-	th.set_stylebox("panel", "Panel", glass_box())
+	th.set_stylebox("panel", "PanelContainer", card_box())
+	th.set_stylebox("panel", "Panel", card_box())
 	th.set_stylebox("panel", "PopupMenu", glass_box(12, 0.97, 0.4))
 	th.set_stylebox("hover", "PopupMenu", accent_box(P.CYAN, 0.2, 8))
 	th.set_color("font_color", "PopupMenu", P.ICE)
@@ -169,6 +191,8 @@ static func label(text: String, size: int, color: Color = P.ICE) -> Label:
 	l.text = text
 	l.add_theme_font_size_override("font_size", size)
 	l.add_theme_color_override("font_color", color)
+	if size >= 24:
+		l.add_theme_font_override("font", FONT_DISPLAY)
 	return l
 
 

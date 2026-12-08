@@ -19,7 +19,7 @@ def parse_osu(text: str) -> dict:
     meta: dict[str, str] = {}
     diff: dict[str, str] = {}
     timing: list[tuple[float, float, bool]] = []      # (time_ms, beat_length, uninherited)
-    objects: list[tuple[float, int, int, int]] = []   # (time_ms, x, y, type)
+    objects: list[tuple] = []   # (time_ms, x, y, type, end_ms, slides)
     background = ""
     for raw in text.splitlines():
         line = raw.strip()
@@ -56,8 +56,19 @@ def parse_osu(text: str) -> dict:
                 x, y, t, typ = int(float(parts[0])), int(float(parts[1])), float(parts[2]), int(parts[3])
             except ValueError:
                 continue
-            objects.append((t, x, y, typ))
-    objects.sort()
+            end, slides, length = t, 1, 0.0
+            try:
+                if typ & 2 and len(parts) >= 8:      # slider: curve, slides, pixel length
+                    slides = max(1, int(parts[6]))
+                    length = float(parts[7])
+                elif typ & 8 and len(parts) >= 6:    # spinner: end time
+                    end = float(parts[5])
+            except ValueError:
+                pass
+            objects.append([t, x, y, typ, end, slides, length])
+    objects.sort(key=lambda o: o[0])
+    _slider_ends(objects, timing, float(diff.get("SliderMultiplier", "1.4") or 1.4))
+    objects = [tuple(o[:6]) for o in objects]
     return {
         "audio": general.get("AudioFilename", ""),
         "mode": int(general.get("Mode", "0") or 0),
@@ -78,6 +89,20 @@ def parse_osu(text: str) -> dict:
     }
 
 
+def _slider_ends(objects: list, timing: list, multiplier: float) -> None:
+    """Fill end times of sliders: length / (multiplier * 100 * SV) * beatLength * slides."""
+    red = [(t, bl) for t, bl, u in timing if u]
+    green = [(t, bl) for t, bl, u in timing if not u and bl < 0]
+    for o in objects:
+        if not (o[3] & 2) or o[6] <= 0:
+            continue
+        t = o[0]
+        bl = next((b for tt, b in reversed(red) if tt <= t + 1), red[0][1] if red else 500.0)
+        sv_bl = next((b for tt, b in reversed(green) if tt <= t + 1), -100.0)
+        sv = max(0.1, min(10.0, -100.0 / sv_bl)) if sv_bl < 0 else 1.0
+        o[4] = t + o[6] / (multiplier * 100.0 * sv) * bl * o[5]
+
+
 def main_bpm(osu: dict) -> tuple[float, float]:
     """Return (bpm, offset_ms) of the uninherited timing point that lasts longest."""
     red = [(t, bl) for t, bl, u in osu["timing"] if u]
@@ -96,9 +121,79 @@ def main_bpm(osu: dict) -> tuple[float, float]:
 def object_rows(osu: dict) -> list[int]:
     """Row hint per object from the osu! playfield y (0..384, y grows downward)."""
     rows = []
-    for _, _, y, _ in osu["objects"]:
+    for o in osu["objects"]:
+        y = o[2]
         rows.append(2 - max(0, min(2, int(y / 128.0))))
     return rows
+
+
+# Difficulty recipes shared with game/scripts/map_builder.gd:
+# (name, min gap in beats, min gap seconds, max notes/s, hold min beats (0 = no holds), approach ms, tech,
+#  hold min seconds)
+DIFFICULTIES = [
+    ("Easy", 1.0, 0.42, 3, 0.75, 950, False, 0.35),
+    ("Medium", 0.5, 0.22, 4, 0.75, 820, False, 0.35),
+    ("Hard", 0.25, 0.11, 8, 1.0, 700, False, 0.4),
+    ("Tech", 0.25, 0.10, 10, 1.5, 650, True, 0.5),
+]
+
+
+def build_events(osu: dict, bpm: float, spec: tuple) -> list[tuple[float, float]]:
+    """(time_s, hold_s) note events for one difficulty recipe.
+
+    Normal recipes keep slider *heads* (long sliders become hold notes).
+    Tech also adds slider repeats/ends, for denser, irregular, technical rhythm."""
+    _, gap_beats, gap_s, nps, hold_beats, _, tech, hold_s = spec
+    beat = 60.0 / max(bpm, 1.0)
+    raw: list[tuple[float, float]] = []
+    for o in osu["objects"]:
+        t, typ, end, slides = o[0] / 1000.0, o[3], o[4] / 1000.0, o[5]
+        dur = max(0.0, end - t)
+        if typ & 8:  # spinner -> one hold at the centre-ish
+            raw.append((t, min(dur, 3.0) if hold_beats else 0.0))
+            continue
+        if typ & 2 and hold_beats and dur >= max(beat * hold_beats, hold_s) and not (tech and slides > 1):
+            raw.append((t, min(dur, 4.0)))
+            continue
+        raw.append((t, 0.0))
+        if tech and typ & 2 and dur > 0:
+            span = dur / max(slides, 1)
+            for k in range(1, slides + 1):
+                raw.append((t + span * k, 0.0))
+    raw.sort()
+    out: list[tuple[float, float]] = []
+    busy_until = 0.0
+    min_gap = max(beat * gap_beats, gap_s)
+    for t, h in raw:
+        if t < 0.6 or t < busy_until:
+            continue
+        if out and t - out[-1][0] < min_gap:
+            continue
+        recent = sum(1 for c, _ in out[-nps:] if t - c < 1.0)
+        if recent >= nps:
+            continue
+        out.append((t, round(h, 3)))
+        busy_until = t + h + (min_gap if h > 0 else 0.0)
+    return add_sustain_holds(out, beat, tech, min_gap)
+
+
+def add_sustain_holds(events: list[tuple[float, float]], beat: float, tech: bool,
+                      min_gap: float = 0.0) -> list[tuple[float, float]]:
+    """A note followed by a long pause becomes a hold that lasts until 0.75 beat
+    before the next note (held vocals, synth swells, breakdowns). The pause must
+    be at least 1.5 beats and 2.5x the difficulty's own note spacing, so sparse
+    Easy maps do not turn into hold-only maps."""
+    if tech:
+        return events
+    out = list(events)
+    for i in range(len(out) - 1):
+        t, h = out[i]
+        if h > 0:
+            continue
+        gap = out[i + 1][0] - t
+        if gap >= max(beat * 1.5, min_gap * 2.5):
+            out[i] = (t, round(min(gap - beat * 0.75, 2.5), 3))
+    return out
 
 
 def thin_times(times: list[float], min_gap: float, max_nps: int = 8, start: float = 0.5) -> list[float]:

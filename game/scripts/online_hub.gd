@@ -9,10 +9,18 @@ const P = preload("res://scripts/palette.gd")
 const OsuParser = preload("res://scripts/osu_parser.gd")
 const MapBuilder = preload("res://scripts/map_builder.gd")
 
-const GENRE_PILLS := [["All", ""], ["Nightcore", "nightcore"], ["J-Core / Camellia", "camellia"],
-	["Breakcore", "breakcore"], ["DnB", "drum and bass"], ["Anime", "tv size"], ["Vocaloid", "vocaloid"],
-	["Hardstyle", "hardstyle"]]
-const COVER_URL := "https://assets.ppy.sh/beatmaps/%d/covers/list@2x.jpg"
+## [label, online search text, catalog genres]
+const GENRE_PILLS := [
+	["All", "", []], ["Nightcore", "nightcore", ["Nightcore"]],
+	["J-Core / Camellia", "camellia", ["J-Core", "Camellia"]], ["Breakcore", "breakcore", ["Breakcore", "Speedcore"]],
+	["DnB", "drum and bass", ["DnB"]], ["Anime", "tv size", ["Anime Openings"]], ["Vocaloid", "vocaloid", ["Vocaloid"]],
+	["Hardstyle", "hardstyle", ["Hardstyle", "Frenchcore"]], ["Touhou", "touhou", ["Touhou Remix"]],
+	["Chiptune", "chiptune", ["Chiptune"]], ["Electronic", "electronic", ["Electronic", "Dubstep"]],
+]
+const COVER_URLS := ["https://assets.ppy.sh/beatmaps/%d/covers/list@2x.jpg",
+	"https://assets.ppy.sh/beatmaps/%d/covers/list.jpg", "https://assets.ppy.sh/beatmaps/%d/covers/card.jpg"]
+const CATALOG_PATH := "res://data/catalog.json"
+const PAGE_SIZE := 40
 const THUMB_DIR := "user://cache/covers"
 const THUMB_WORKERS := 4
 const UA := ["User-Agent: Prism/2.0 (Godot)", "Accept: application/json"]
@@ -52,6 +60,13 @@ var _dl_set := {}            # current download set dict
 var _pills: Array[Button] = []
 var _thumb_queue: Array = []      # [set_id, holder Control]
 var _thumb_free: Array[HTTPRequest] = []
+var _catalog: Array = []
+var _known := {}            # set id -> set dict (catalog + search results)
+var _mode := "library"      # "library" (bundled ~500-song catalog) or "search" (live mirror search)
+var _genre_filter: Array = []
+var _shown := PAGE_SIZE
+var _mode_chips: Array[Button] = []
+var _bulk_btn: Button
 var _dl_order: Array = []   # [mirror_index, url_index]; the last pair that worked moves to the front
 var _dl_try := 0
 
@@ -76,8 +91,26 @@ func _ready() -> void:
 	_http_dl.body_size_limit = 60 * 1024 * 1024
 	_http_dl.request_completed.connect(_on_download_done)
 	add_child(_http_dl)
+	_load_catalog()
+	if _catalog.is_empty():
+		_mode = "search"
 	_build()
 	_start_search("")
+
+
+func _load_catalog() -> void:
+	if not FileAccess.file_exists(CATALOG_PATH):
+		return
+	var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(CATALOG_PATH))
+	if typeof(parsed) != TYPE_DICTIONARY:
+		return
+	for e in parsed.get("songs", []):
+		var s := {"id": int(e["id"]), "title": str(e.get("t", "")), "artist": str(e.get("a", "")),
+			"creator": str(e.get("c", "")), "status": str(e.get("s", "")), "bpm": float(e.get("bpm", 0)),
+			"length": float(e.get("len", 0)), "stars": float(e.get("st", 0)), "plays": int(e.get("p", 0)),
+			"genre": str(e.get("g", ""))}
+		_catalog.append(s)
+		_known[s["id"]] = s
 
 
 func _build() -> void:
@@ -115,23 +148,46 @@ func _build() -> void:
 	go.pressed.connect(func() -> void: _start_search(_search.text))
 	head.add_child(go)
 
-	var chips := HBoxContainer.new()
-	chips.add_theme_constant_override("separation", 8)
+	var modes := HBoxContainer.new()
+	modes.add_theme_constant_override("separation", 8)
+	v.add_child(modes)
+	var mgroup := ButtonGroup.new()
+	for m in [["library", "LIBRARY  ·  %d songs" % _catalog.size()], ["search", "SEARCH ONLINE"]]:
+		var mc := UI.chip(m[1], _mode == m[0], P.CYAN, 15)
+		mc.button_group = mgroup
+		mc.disabled = m[0] == "library" and _catalog.is_empty()
+		var key: String = m[0]
+		mc.pressed.connect(func() -> void:
+			_mode = key
+			_start_search(_search.text))
+		modes.add_child(mc)
+		_mode_chips.append(mc)
+	modes.add_child(UI.spacer())
+	_fast_chip = UI.chip("140+ BPM only", true, P.GOLD, 15)
+	_fast_chip.toggled.connect(func(_on: bool) -> void: _start_search(_search.text))
+	modes.add_child(_fast_chip)
+	_bulk_btn = UI.icon_button("download", "Download next 10", 15, P.ICE, 44)
+	_bulk_btn.tooltip_text = "Queue the next 10 songs in this list that you don't have yet"
+	_bulk_btn.pressed.connect(_bulk_download)
+	modes.add_child(_bulk_btn)
+
+	var chips := HFlowContainer.new()
+	chips.add_theme_constant_override("h_separation", 8)
+	chips.add_theme_constant_override("v_separation", 8)
 	v.add_child(chips)
 	var group := ButtonGroup.new()
 	for g in GENRE_PILLS:
 		var b := UI.chip(g[0], g[1] == "", P.MAGENTA, 15)
 		b.button_group = group
 		var q: String = g[1]
+		var gs: Array = g[2]
 		b.pressed.connect(func() -> void:
-			_search.text = q
-			_start_search(q))
+			_genre_filter = gs
+			if _mode == "search":
+				_search.text = q
+			_start_search(_search.text if _mode == "library" else q))
 		chips.add_child(b)
 		_pills.append(b)
-	chips.add_child(UI.spacer())
-	_fast_chip = UI.chip("140+ BPM only", true, P.GOLD, 15)
-	_fast_chip.toggled.connect(func(_on: bool) -> void: _render())
-	chips.add_child(_fast_chip)
 
 	_status = UI.label("", 15, P.STEEL)
 	v.add_child(_status)
@@ -153,8 +209,30 @@ func _start_search(q: String) -> void:
 	_query = q.strip_edges()
 	_mirror_i = 0
 	_results.clear()
+	_shown = PAGE_SIZE
+	if _mode == "library":
+		_filter_catalog()
+		return
 	_render()
 	_search_next_mirror()
+
+
+## Library mode: filter the bundled catalog locally (no network needed to browse).
+func _filter_catalog() -> void:
+	var q := _query.to_lower()
+	var fast := _fast_chip.button_pressed
+	for s in _catalog:
+		if not _genre_filter.is_empty() and not (s["genre"] in _genre_filter):
+			continue
+		if fast and float(s["bpm"]) < 140.0:
+			continue
+		if q != "" and not ("%s %s %s %s" % [s["title"], s["artist"], s["creator"], s["genre"]]).to_lower().contains(q):
+			continue
+		_results.append(s)
+	_status.text = "%d songs in the library%s. Tap DOWNLOAD to install one, or queue 10 at a time." % [
+		_results.size(), "" if _genre_filter.is_empty() else " (" + ", ".join(_genre_filter) + ")"]
+	_status.add_theme_color_override("font_color", P.STEEL)
+	_render()
 
 
 func _search_next_mirror() -> void:
@@ -186,6 +264,8 @@ func _on_search_done(result: int, code: int, _headers: PackedStringArray, body: 
 		_search_next_mirror()
 		return
 	_results = sets
+	for st in sets:
+		_known[st["id"]] = st
 	_status.text = "%d sets from %s" % [sets.size(), MIRRORS[_mirror_i]["name"]]
 	_render()
 
@@ -245,11 +325,21 @@ func _render() -> void:
 	_cards.clear()
 	var fast := _fast_chip.button_pressed
 	var shown := 0
+	var hidden_more := false
 	for s in _results:
 		if fast and float(s["bpm"]) > 0.0 and float(s["bpm"]) < 140.0:
 			continue
+		if shown >= _shown:
+			hidden_more = true
+			break
 		_grid.add_child(_result_card(s))
 		shown += 1
+	if hidden_more:
+		var more := UI.button("LOAD MORE", 17, P.CYAN)
+		more.pressed.connect(func() -> void:
+			_shown += PAGE_SIZE
+			_render())
+		_grid.add_child(more)
 	if not _results.is_empty() and shown == 0:
 		_grid.add_child(UI.label("Nothing at 140+ BPM here. Turn off the BPM filter or search for something else.", 16, P.STEEL))
 
@@ -273,6 +363,7 @@ func _pump_thumbs() -> void:
 		var hr: HTTPRequest = _thumb_free.pop_back()
 		var id: int = job[0]
 		var holder: Control = job[1]
+		var attempt: int = job[2] if job.size() > 2 else 0
 		var cb := func(result: int, code: int, _h: PackedStringArray, body: PackedByteArray) -> void:
 			_thumb_free.append(hr)
 			if result == HTTPRequest.RESULT_SUCCESS and code == 200 and body.size() > 100:
@@ -282,9 +373,11 @@ func _pump_thumbs() -> void:
 					f.close()
 				if is_instance_valid(holder):
 					_set_thumb(holder, body)
+			elif attempt + 1 < COVER_URLS.size() and is_instance_valid(holder):
+				_thumb_queue.push_front([id, holder, attempt + 1])   # try the next cover size
 			_pump_thumbs.call_deferred()
 		hr.request_completed.connect(cb, CONNECT_ONE_SHOT)
-		if hr.request(COVER_URL % id, PackedStringArray(UA)) != OK:
+		if hr.request(COVER_URLS[attempt] % id, PackedStringArray(UA)) != OK:
 			hr.request_completed.disconnect(cb)
 			_thumb_free.append(hr)
 
@@ -387,7 +480,7 @@ func _set_card_state(id: int, state: String) -> void:
 
 
 func _on_card_button(id: int) -> void:
-	var s: Dictionary = _cards[id]["set"]
+	var s: Dictionary = _known.get(id, _cards[id]["set"])
 	if _installed(s):
 		var key := MapBuilder.slugify("%s_%s" % [s["artist"], s["title"]])
 		var diffs := SongLibrary.difficulties_of(key)
@@ -410,7 +503,7 @@ func _next_download() -> void:
 	if _dl_queue.is_empty():
 		return
 	var id: int = _dl_queue.pop_front()
-	_dl_set = _cards[id]["set"] if _cards.has(id) else {"id": id, "title": str(id), "artist": ""}
+	_dl_set = _known.get(id, {"id": id, "title": str(id), "artist": ""})
 	if _dl_order.is_empty():
 		for mi in MIRRORS.size():
 			for ui in (MIRRORS[mi]["dl"] as Array).size():
@@ -478,6 +571,7 @@ func _install(path: String) -> void:
 		_fail_download("audio is larger than 15 MB")
 		return
 	var ext := String(got["audio_name"]).get_extension().to_lower()
+	got["osu"]["genre"] = String(_dl_set.get("genre", ""))
 	var ids := SongLibrary.install_osu(got["osu"], audio, ext if ext in ["ogg", "mp3"] else "mp3",
 		"osu! beatmapset %d" % id, got.get("cover_bytes", PackedByteArray()))
 	if ids.is_empty():
@@ -488,6 +582,8 @@ func _install(path: String) -> void:
 	_status.add_theme_color_override("font_color", P.CYAN)
 	_set_card_state(id, "installed")
 	UI.toast(self, "Installed %s" % _dl_set.get("title", ""))
+	if ProfileManager.unlock("collector"):
+		UI.toast(self, "Achievement unlocked: Collector", P.GOLD)
 	_next_download()
 
 
@@ -497,6 +593,24 @@ func _fail_download(reason: String) -> void:
 	_status.add_theme_color_override("font_color", P.CRIMSON)
 	_set_card_state(id, "failed")
 	_next_download()
+
+
+## Queue the next 10 songs in the current list that are not installed or queued yet.
+func _bulk_download() -> void:
+	var added := 0
+	for s in _results:
+		if added >= 10:
+			break
+		var id: int = s["id"]
+		if _installed(s) or id in _dl_queue or _dl_set.get("id", -1) == id:
+			continue
+		_known[id] = s
+		_dl_queue.append(id)
+		_set_card_state(id, "queued")
+		added += 1
+	UI.toast(self, "Queued %d songs" % added if added > 0 else "Everything here is already installed")
+	if added > 0 and _dl_set.is_empty():
+		_next_download()
 
 
 func handle_back() -> bool:

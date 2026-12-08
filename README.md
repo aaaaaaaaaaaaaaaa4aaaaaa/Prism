@@ -20,6 +20,13 @@ You can also download the APK from the **Prism-apk** artifact on any workflow ru
 
 ## Get more songs
 
+**Library (about 500 songs):** each CI build makes a catalog of about 500
+songs across all 14 genres (metadata only, about 60 KB) and puts it in the
+APK. In the app, go to **Online Hub → Library**. Filter by genre, tap
+**DOWNLOAD** on any song, or tap **Download next 10** to queue a batch.
+Songs download on demand, which keeps the APK small. Putting all 500 inside
+it would make it around 1 GB.
+
 **On your phone:** open **Online Hub** in the app. Search, or tap a chip
 (Nightcore, Camellia, Breakcore, Speedcore, Anime), then tap **DOWNLOAD**. Prism
 fetches the `.osz` from a public osu! mirror, keeps only the audio and the
@@ -53,6 +60,19 @@ cached between CI runs, so the same set is never downloaded twice.
 Every push to `main` also builds and publishes. Pull requests build the APK as an
 artifact but do not publish a release.
 
+## Difficulties and long notes
+
+Every song comes in four difficulties:
+* **Easy:** about one note per beat.
+* **Medium:** about half beats.
+* **Hard:** up to quarter-beat streams.
+* **Tech:** technical maps. They add slider repeats and ends for irregular
+  rhythm, and use off-grid half-cell positions with micro-spirals, reversals,
+  snakes and cross jumps.
+
+Long osu! sliders become **hold notes**. Hit the head, then keep the cursor
+on the beam until it ends; letting go breaks your combo.
+
 ## Profiles, PP and ranks
 
 * Create several local profiles, each with a name and a badge color.
@@ -62,6 +82,10 @@ artifact but do not publish a release.
   costs 10%. A failed run earns nothing.
 * **Total PP** counts your best play on each map. The top play counts 100%,
   the next 95%, then 90.25%, and so on, plus a small play-count bonus.
+* **Achievements:** 22 of them, from First Light to Prismatic. The
+  Profiles screen also has a **Hall of Fame** leaderboard for every profile
+  on the device.
+* **Mods:** Hidden (HD, +6% PP) and Mirror (MR), alongside No Fail and speed.
 * Tiers: Unranked 0 · Bronze 25 · Silver 100 · Gold 250 · Platinum 500 ·
   Emerald 900 · Diamond 1500 · Master 2400 · Prism 3600.
 * Switch a run to **CASUAL** in Song Select to practice without changing
@@ -84,6 +108,12 @@ artifact but do not publish a release.
   50 ms score PERFECT, within 90 ms GREAT, and the rest OK. A note missed by more than
   130 ms is a MISS.
 * Grades: **SS** (100%, no misses), **S** ≥ 95%, **A** ≥ 90%, **B** ≥ 80%, **C**.
+* **Presets:** these come first in Settings. Pick Balanced, Pro Trackpad,
+  Joystick Aim, Joystick Steer, Direct Touch Casual, Minimal, Max Visuals or
+  Battery Saver, or save your own.
+* **Joystick and sensitivity** are in Settings → Controls. You can also tap
+  the **Controls** button in Song Select or use the pause menu's quick
+  settings.
 * **Settings** is a slide-out drawer with search. It has four sections:
   * **Audio & Sync:** volumes, hit sound, offset and the tap calibrator.
   * **Controls & Feel:** control mode, sensitivity, approach time, hit
@@ -118,7 +148,9 @@ game/                             Godot 4.3 project (Mobile renderer, landscape,
   tests/run_tests.gd              headless test suite (CI runs it before exporting)
 tools/
   requirements.txt
-  fetch_songs.py                  osu! mirrors (+ archive.org fallback) → audio + .osu + manifest
+  fetch_songs.py                  osu! mirrors (+ archive.org fallback) → audio + .osu + cover; --catalog N
+  covers.py                       cover optimisation + procedural neon covers
+  make_menu_music.py              synthesises the seamless menu loop
   osu_format.py                   .osu / .osz reader shared by the tools
   generate_maps.py                .osu timing or librosa onsets → Normal/Hard map.json + -14 LUFS ogg
   make_starter_track.py           re-synthesizes the offline starter track
@@ -169,3 +201,8 @@ and songs you download in the app, for your own personal use.
 | Cursor and trail              | `#FFE600` fading to `#00F0FF` |
 | Miss / combo break            | `#FF334B` |
 | Titles / secondary text       | `#F4F7FF` / `#8A94B0` |
+
+## Credits
+
+The Inter typeface is by Rasmus Andersson, licensed under the SIL Open Font
+License (`game/fonts/OFL-Inter.txt`).

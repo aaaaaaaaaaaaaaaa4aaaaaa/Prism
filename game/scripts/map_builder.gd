@@ -7,8 +7,15 @@ const OsuParser = preload("res://scripts/osu_parser.gd")
 const RING := [Vector2i(0, 0), Vector2i(1, 0), Vector2i(2, 0), Vector2i(2, 1),
 	Vector2i(2, 2), Vector2i(1, 2), Vector2i(0, 2), Vector2i(0, 1)]
 
-## Difficulties made from one osu! map: [name, min gap in beats, min gap s, max nps, approach ms]
-const DIFFS := [["Normal", 0.5, 0.22, 4, 800], ["Hard", 0.25, 0.11, 8, 700]]
+## Same recipes as tools/osu_format.py DIFFICULTIES:
+## [name, min gap beats, min gap s, max notes/s, hold min beats (0 = none), approach ms, tech, hold min s]
+const DIFFS := [
+	["Easy", 1.0, 0.42, 3, 0.75, 950, false, 0.35],
+	["Medium", 0.5, 0.22, 4, 0.75, 820, false, 0.35],
+	["Hard", 0.25, 0.11, 8, 1.0, 700, false, 0.4],
+	["Tech", 0.25, 0.10, 10, 1.5, 650, true, 0.5],
+]
+const TECH_PATTERNS := ["micro_spiral", "half_zigzag", "cross_jumps", "snake", "reversal"]
 
 
 static func _cheb(a: Vector2i, b: Vector2i) -> int:
@@ -114,6 +121,119 @@ static func assign_positions(times: Array, rows: Array, energy: Array, bpm: floa
 	return out
 
 
+## Note events [[time_s, hold_s], ...] for one recipe (see tools/osu_format.py build_events).
+static func build_events(objects: Array, bpm: float, spec: Array) -> Array:
+	var beat := 60.0 / maxf(bpm, 1.0)
+	var hold_beats: float = spec[4]
+	var tech: bool = spec[6]
+	var raw: Array = []
+	for o in objects:
+		var t: float = float(o[0]) / 1000.0
+		var typ: int = int(o[3])
+		var dur := maxf(0.0, float(o[4]) / 1000.0 - t)
+		var slides: int = int(o[5])
+		if typ & 8:
+			raw.append([t, minf(dur, 3.0) if hold_beats > 0.0 else 0.0])
+			continue
+		if typ & 2 and hold_beats > 0.0 and dur >= maxf(beat * hold_beats, float(spec[7])) and not (tech and slides > 1):
+			raw.append([t, minf(dur, 4.0)])
+			continue
+		raw.append([t, 0.0])
+		if tech and typ & 2 and dur > 0.0:
+			var span := dur / maxi(slides, 1)
+			for k in range(1, slides + 1):
+				raw.append([t + span * k, 0.0])
+	raw.sort_custom(func(a: Array, b: Array) -> bool: return a[0] < b[0])
+	var out: Array = []
+	var busy_until := 0.0
+	var min_gap := maxf(beat * float(spec[1]), float(spec[2]))
+	var nps: int = spec[3]
+	for e in raw:
+		var t: float = e[0]
+		var h: float = e[1]
+		if t < 0.6 or t < busy_until:
+			continue
+		if not out.is_empty() and t - float(out[-1][0]) < min_gap:
+			continue
+		var recent := 0
+		for k in range(out.size() - 1, maxi(-1, out.size() - 1 - nps), -1):
+			if t - float(out[k][0]) < 1.0:
+				recent += 1
+		if recent >= nps:
+			continue
+		out.append([t, snappedf(h, 0.001)])
+		busy_until = t + h + (min_gap if h > 0.0 else 0.0)
+	# A note before a long pause (1.5+ beats and 2.5x this recipe's spacing) becomes a hold.
+	if not tech:
+		for i in range(out.size() - 1):
+			if float(out[i][1]) > 0.0:
+				continue
+			var gap := float(out[i + 1][0]) - float(out[i][0])
+			if gap >= maxf(beat * 1.5, min_gap * 2.5):
+				out[i][1] = snappedf(minf(gap - beat * 0.75, 2.5), 0.001)
+	return out
+
+
+## Technical placement: half-cell positions, micro spirals, reversals, snakes, cross jumps.
+static func assign_positions_tech(times: Array, rows: Array, energy: Array, bpm: float, seed_v: int) -> Array:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = seed_v * 31 + 5
+	var beat := 60.0 / maxf(bpm, 1.0)
+	var out: Array = []
+	var p := Vector2(1, 1)
+	var pattern := "snake"
+	var left := 0
+	var k := 0
+	var c := Vector2(1, 1)
+	var ang := 0.0
+	var dir := 1
+	for i in times.size():
+		var gap: float = (times[i] - times[i - 1]) if i > 0 else 10.0
+		if left <= 0 or gap > beat * 1.9:
+			var choices: Array = TECH_PATTERNS if float(energy[i]) > 0.35 else ["snake", "half_zigzag", "micro_spiral"]
+			pattern = choices[rng.randi() % choices.size()]
+			left = [4, 6, 8][rng.randi() % 3]
+			k = 0
+			c = Vector2(clampf(p.x + [-0.5, 0.0, 0.5][rng.randi() % 3], 0.5, 1.5), clampf(p.y + [-0.5, 0.0, 0.5][rng.randi() % 3], 0.5, 1.5))
+			ang = rng.randf() * TAU
+			dir = -1 if rng.randf() < 0.5 else 1
+		var n := p
+		match pattern:
+			"micro_spiral":
+				ang += dir * TAU / 6.0
+				var r := 0.5 + 0.15 * (k % 2)
+				n = c + Vector2(cos(ang), sin(ang)) * r
+			"half_zigzag":
+				n.x = p.x + 0.5 * dir
+				if n.x < 0.0 or n.x > 2.0:
+					dir = -dir
+					n.x = p.x + 0.5 * dir
+				n.y = float(rows[i] if k % 2 == 0 else 1) + (0.5 * (1.0 if p.y < 1.0 else -1.0) if k % 2 else 0.0)
+			"cross_jumps":
+				var corners := [Vector2(0, 0), Vector2(2, 2), Vector2(2, 0), Vector2(0, 2)]
+				n = corners[k % 4] if gap >= 0.24 else Vector2(p.x + (0.5 if p.x < 1.0 else -0.5), p.y)
+			"reversal":
+				var step := 0.5 if gap < 0.2 else 1.0
+				var sgn := 1.0 if (k / 2) % 2 == 0 else -1.0
+				n = Vector2(p.x + step * sgn * dir, p.y + (0.5 if k % 3 == 0 else 0.0) * sgn)
+			_:
+				n = Vector2(p.x + (0.5 if rng.randf() < 0.5 else -0.5), p.y + clampf(float(rows[i]) - p.y, -0.5, 0.5))
+		n = (n.clamp(Vector2.ZERO, Vector2(2, 2)) * 2.0).round() / 2.0
+		var d := n.distance_to(p)
+		var limit := 0.75 if gap < 0.18 else (1.6 if gap < 0.3 else 3.0)
+		if d > limit and d > 0.0:
+			n = ((p + (n - p) * limit / d) * 2.0).round() / 2.0
+			if n.distance_to(p) > limit:   # rounding can overshoot: take one half-cell step
+				n = p + Vector2(signf(n.x - p.x), signf(n.y - p.y)) * 0.5
+		if n == p and gap >= 0.15:
+			n = Vector2(clampf(p.x + (0.5 if p.x < 1.5 else -0.5), 0.0, 2.0), p.y)
+		out.append(n)
+		p = n
+		k += 1
+		left -= 1
+	return out
+
+
 ## Same formula as tools/generate_maps.py star_rating(). notes: [{time_ms,x,y}]
 static func star_rating(notes: Array) -> float:
 	if notes.size() < 2:
@@ -138,7 +258,13 @@ static func star_rating(notes: Array) -> float:
 			speeds += d / maxf(gap, 0.06)
 			cnt += 1
 	var speed := speeds / cnt if cnt > 0 else 0.0
-	var raw := 0.55 * nps + 0.2 * peak + 0.25 * speed
+	var hold_s := 0.0
+	var off_grid := 0
+	for n in notes:
+		hold_s += float(n.get("hold_ms", 0)) / 1000.0
+		if fmod(float(n["x"]), 1.0) != 0.0 or fmod(float(n["y"]), 1.0) != 0.0:
+			off_grid += 1
+	var raw := 0.55 * nps + 0.2 * peak + 0.25 * speed + 0.6 * hold_s / dur + 1.2 * float(off_grid) / notes.size()
 	return snappedf(clampf(1.0 + 9.0 * (1.0 - exp(-raw / 8.0)), 1.0, 10.0), 0.1)
 
 
@@ -164,22 +290,23 @@ static func thin_times(times: Array, min_gap: float, max_nps: int, start: float 
 static func maps_from_osu(osu: Dictionary, duration_s: float, source: String, set_key: String) -> Array:
 	var bpm_off: Array = OsuParser.main_bpm(osu)
 	var bpm: float = bpm_off[0]
-	var beat := 60.0 / maxf(bpm, 1.0)
-	var raw: Array = []
 	var ys := {}
+	var last_t := 0.0
 	for o in osu["objects"]:
 		var t: float = float(o[0]) / 1000.0
-		raw.append(t)
 		ys[snappedf(t, 0.001)] = 2 - clampi(int(float(o[2]) / 128.0), 0, 2)
-	raw.sort()
-	if duration_s <= 0.0 and not raw.is_empty():
-		duration_s = raw[-1] + 2.0
+		last_t = maxf(last_t, float(o[4]) / 1000.0)
+	if duration_s <= 0.0:
+		duration_s = last_t + 2.0
 	var out: Array = []
 	for d_i in DIFFS.size():
 		var spec: Array = DIFFS[d_i]
-		var times := thin_times(raw, maxf(beat * float(spec[1]), float(spec[2])), int(spec[3]))
-		if times.size() < 20:
+		var events := build_events(osu["objects"], bpm, spec)
+		if events.size() < 20:
 			continue
+		var times: Array = []
+		for e in events:
+			times.append(e[0])
 		var rows: Array = []
 		var energy: Array = []
 		var j0 := 0
@@ -191,15 +318,20 @@ static func maps_from_osu(osu: Dictionary, duration_s: float, source: String, se
 			while j1 < times.size() and times[j1] <= times[i] + 1.0:
 				j1 += 1
 			energy.append(clampf((j1 - j0) / 2.0 / float(spec[3]), 0.0, 1.0))
-		var pos := assign_positions(times, rows, energy, bpm, set_key.hash() + d_i)
+		var seed_v := set_key.hash() + d_i
+		var pos: Array = assign_positions_tech(times, rows, energy, bpm, seed_v) if spec[6] else assign_positions(times, rows, energy, bpm, seed_v)
 		var notes: Array = []
 		for i in times.size():
-			notes.append({"time_ms": roundi(times[i] * 1000.0), "x": pos[i].x, "y": pos[i].y})
+			var pv: Vector2 = Vector2(pos[i])
+			var n := {"time_ms": roundi(times[i] * 1000.0), "x": pv.x, "y": pv.y}
+			if float(events[i][1]) > 0.0:
+				n["hold_ms"] = roundi(float(events[i][1]) * 1000.0)
+			notes.append(n)
 		var preview := int(osu["preview_ms"])
 		out.append({
 			"title": osu["title"], "artist": osu["artist"], "version": spec[0],
 			"creator": osu["creator"], "set_key": set_key, "bpm": bpm, "offset_ms": 0,
-			"approach_time_ms": spec[4], "difficulty": star_rating(notes),
+			"approach_time_ms": spec[5], "difficulty": star_rating(notes),
 			"duration_ms": roundi(duration_s * 1000.0),
 			"preview_ms": preview if preview > 0 else roundi(duration_s * 350.0),
 			"note_count": notes.size(), "source": source, "notes": notes,

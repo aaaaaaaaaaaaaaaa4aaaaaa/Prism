@@ -14,6 +14,9 @@ const LAYERS := [
 	["visuals/chevron", "Chevron BG", "Scrolling chevron pattern"],
 	["visuals/rays", "Rays", "Rotating light rays that pulse on the beat"],
 	["visuals/nebula", "Nebula", "Procedural space clouds and stars"],
+	["visuals/stars", "Starfield Warp", "Stars rushing past at hyperspeed"],
+	["visuals/aurora", "Aurora", "Soft flowing light bands that pulse on the beat"],
+	["visuals/hexgrid", "Hex Grid", "A faint drifting honeycomb"],
 	["visuals/image", "Image Layer", "Your own picture behind the tunnel"],
 	["visuals/cover_backdrop", "Song Cover", "The song's artwork as a dimmed backdrop in gameplay"],
 ]
@@ -128,7 +131,7 @@ func _build_background_tab() -> void:
 func _build_cursor_tab() -> void:
 	_content.add_child(UI.section_title("Cursor style"))
 	_content.add_child(_choice_flow("skin/cursor_style", Settings.CURSOR_STYLES))
-	_content.add_child(_library("cursors", "skin/cursor_image", "", "skin/cursor_style", 4))
+	_content.add_child(_library("cursors", "skin/cursor_image", "", "skin/cursor_style", Settings.CURSOR_CUSTOM))
 	_content.add_child(UI.section_title("Cursor color"))
 	_content.add_child(_swatches("skin/cursor_color"))
 	_content.add_child(_slider_row("Size", "skin/cursor_scale", 0.5, 2.0, 0.05))
@@ -141,9 +144,11 @@ func _build_cursor_tab() -> void:
 func _build_notes_tab() -> void:
 	_content.add_child(UI.section_title("Note style"))
 	_content.add_child(_choice_flow("skin/note_style", Settings.NOTE_STYLES))
-	_content.add_child(_library("notes", "skin/note_image", "", "skin/note_style", 5))
+	_content.add_child(_library("notes", "skin/note_image", "", "skin/note_style", Settings.NOTE_CUSTOM))
 	_content.add_child(UI.section_title("Note color"))
 	_content.add_child(_swatches("skin/note_color"))
+	_content.add_child(UI.section_title("Hit effect"))
+	_content.add_child(_choice_flow("skin/hit_effect", Settings.HIT_EFFECTS))
 	_content.add_child(UI.section_title("Grid  ·  minimal by default"))
 	_content.add_child(_choice_flow("skin/grid_style", Settings.GRID_STYLES))
 	_content.add_child(_swatches("skin/grid_color"))
@@ -361,10 +366,10 @@ func _on_image_chosen(path: String) -> void:
 			Settings.set_value("visuals/image", true)
 		"cursors":
 			Settings.set_value("skin/cursor_image", dest)
-			Settings.set_value("skin/cursor_style", 4)
+			Settings.set_value("skin/cursor_style", Settings.CURSOR_CUSTOM)
 		"notes":
 			Settings.set_value("skin/note_image", dest)
-			Settings.set_value("skin/note_style", 5)
+			Settings.set_value("skin/note_style", Settings.NOTE_CUSTOM)
 	_show_tab(_tab)
 	UI.toast(self, "Imported %s" % dest.get_file())
 

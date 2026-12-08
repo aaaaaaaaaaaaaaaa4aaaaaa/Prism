@@ -14,9 +14,35 @@ var selected_index: int = 0
 var last_result: Dictionary = {}
 
 
+var scanned := false
+
+
 func _ready() -> void:
 	DirAccess.make_dir_recursive_absolute("user://beatmaps")
-	scan()
+
+
+## Scans over several frames, reporting progress (0..1) so a loading screen can animate.
+func scan_async(progress: Callable = Callable()) -> void:
+	var folders: Array = []
+	for root in ROOTS:
+		var dir := DirAccess.open(root)
+		if dir == null:
+			continue
+		for sub in dir.get_directories():
+			folders.append(root + "/" + sub)
+	var found: Array[Dictionary] = []
+	for i in folders.size():
+		var song := read_song(folders[i])
+		if not song.is_empty():
+			found.append(song)
+		if i % 6 == 5:
+			if progress.is_valid():
+				progress.call(float(i + 1) / folders.size())
+			await get_tree().process_frame
+	songs = found
+	_sort_and_finish("")
+	if progress.is_valid():
+		progress.call(1.0)
 
 
 func scan() -> void:
@@ -32,6 +58,11 @@ func scan() -> void:
 			var song := read_song(root + "/" + sub)
 			if not song.is_empty():
 				songs.append(song)
+	_sort_and_finish(keep_id)
+
+
+func _sort_and_finish(keep_id: String) -> void:
+	scanned = true
 	songs.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
 		if a["starter"] != b["starter"]:
 			return a["starter"]
@@ -76,8 +107,9 @@ func read_song(folder: String) -> Dictionary:
 			continue
 		notes.append({
 			"t": (float(n.get("time_ms", 0)) + offset_ms) / 1000.0,
-			"x": clampi(int(n.get("x", 1)), 0, 2),
-			"y": clampi(int(n.get("y", 1)), 0, 2),
+			"x": clampf(float(n.get("x", 1)), 0.0, 2.0),
+			"y": clampf(float(n.get("y", 1)), 0.0, 2.0),
+			"h": maxf(float(n.get("hold_ms", 0)) / 1000.0, 0.0),
 		})
 	notes.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return a["t"] < b["t"])
 	if notes.is_empty():
@@ -177,7 +209,12 @@ func difficulties_of(set_key: String) -> Array:
 	for s in songs:
 		if s["set_key"] == set_key:
 			out.append(s)
-	out.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return float(a["difficulty"]) < float(b["difficulty"]))
+	out.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		var ra := diff_rank(a["version"])
+		var rb := diff_rank(b["version"])
+		if ra != rb:
+			return ra < rb
+		return float(a["difficulty"]) < float(b["difficulty"]))
 	return out
 
 
@@ -194,7 +231,7 @@ func install_osu(osu: Dictionary, audio_bytes: PackedByteArray, audio_ext: Strin
 		cover_bytes: PackedByteArray = PackedByteArray()) -> Array:
 	var set_key := MapBuilder.slugify("%s_%s" % [osu["artist"], osu["title"]])
 	var base := "user://beatmaps/" + set_key
-	var audio_dir := base + "_normal"
+	var audio_dir := base + "_easy"
 	DirAccess.make_dir_recursive_absolute(audio_dir)
 	var audio_file := audio_dir + "/audio." + audio_ext
 	var f := FileAccess.open(audio_file, FileAccess.WRITE)
@@ -212,7 +249,7 @@ func install_osu(osu: Dictionary, audio_bytes: PackedByteArray, audio_ext: Strin
 	for m in maps:
 		var dir := base + "_" + String(m["version"]).to_lower()
 		DirAccess.make_dir_recursive_absolute(dir)
-		for k in ["title_unicode", "artist_unicode", "tags"]:
+		for k in ["title_unicode", "artist_unicode", "tags", "genre"]:
 			if String(osu.get(k, "")) != "":
 				m[k] = osu[k]
 		if String(osu.get("source", "")) != "":
@@ -232,6 +269,15 @@ func install_osu(osu: Dictionary, audio_bytes: PackedByteArray, audio_ext: Strin
 	return ids
 
 
+const DIFF_ORDER := ["Easy", "Medium", "Normal", "Hard", "Tech", "Insane", "Expert"]
+
+
+## Sort key so difficulty chips read Easy, Medium, Hard, Tech.
+static func diff_rank(version: String) -> int:
+	var i := DIFF_ORDER.find(version)
+	return i if i >= 0 else 50
+
+
 ## Saves archive artwork as a <=512 px JPEG (quality 0.8).
 func _save_cover(bytes: PackedByteArray, path: String) -> bool:
 	if bytes.is_empty():
@@ -249,9 +295,14 @@ func _save_cover(bytes: PackedByteArray, path: String) -> bool:
 
 
 func delete_user_set(set_key: String) -> void:
+	var audio_dirs := {}
 	for s in difficulties_of(set_key):
 		if s["is_user"]:
 			_remove_dir(s["folder"])
+			audio_dirs[String(s["audio_path"]).get_base_dir()] = true
+	for d in audio_dirs:
+		if DirAccess.dir_exists_absolute(d):
+			_remove_dir(d)
 	scan()
 
 

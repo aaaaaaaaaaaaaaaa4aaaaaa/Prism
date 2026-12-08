@@ -21,7 +21,6 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from generate_maps import assign_positions, build_map  # noqa: E402
-from osu_format import thin_times  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "game" / "beatmaps" / "starter_track"
@@ -268,40 +267,58 @@ def main() -> None:
                         "-af", "loudnorm=I=-14:TP=-1.5:LRA=11", "-ar", "44100",
                         "-c:a", "libvorbis", "-b:a", "96k", str(OUT / "audio.ogg")], check=True)
 
-    # Dedupe & sort events, then lay out positions with the shared pattern engine.
+    # Dedupe, then turn the score into an osu!-like object list so the shared
+    # difficulty recipes (Easy / Medium / Hard / Tech) and hold notes apply.
     seen = {}
     for t, y, e in events:
         key = round(t, 4)
         if key not in seen:
             seen[key] = (t, y, e)
     ev = sorted(seen.values())
-    times = [e[0] for e in ev]
-    positions = assign_positions(times, [e[1] for e in ev], [e[2] for e in ev], BPM, seed=2026)
-    meta = dict(source="Bundled", creator="Prism", set_key="starter_track")
-    data = build_map("Prism Drive", "Prism Synth Unit", BPM, times, positions,
-                     TOTAL, preview_s=t0(12), approach_ms=750, version="Normal", **meta)
-    from covers import procedural_cover
-    (OUT / "cover.jpg").write_bytes(procedural_cover("prism drive starter"))
-    data["cover"] = "cover.jpg"
-    data["genre"] = "Electronic"
-    (OUT / "map.json").write_text(json.dumps(data, indent=2))
-    print(f"starter_track: {len(times)} notes, {data['difficulty']} stars, {TOTAL:.1f}s")
+    row_of = {round(t, 3): y for t, y, _ in ev}
+    energy_of = {round(t, 3): e for t, _, e in ev}
+    objects = []
+    for t, y, e in ev:
+        bar = int((t / BEAT - LEAD_IN_BEATS) // 4)
+        sec = section(max(bar, 0))
+        ms = t * 1000.0
+        if sec == "break":                       # sustained pads -> 2-beat holds
+            objects.append((ms, 256, 320 - y * 128, 2, ms + BEAT * 2000.0, 1))
+        elif sec == "drop2" and int(round(t / BEAT * 2)) % 8 == 7:   # quick repeats (Tech rhythm)
+            objects.append((ms, 256, 320 - y * 128, 2, ms + BEAT * 500.0, 2))
+        else:
+            objects.append((ms, 256, 320 - y * 128, 1, ms, 1))
+    fake_osu = {"objects": objects}
 
-    # Easy: quarter notes only, slower approach, same audio.
-    easy_t = thin_times(times, BEAT * 0.99, 3, start=0.5)
-    keep = {round(t, 4) for t in easy_t}
-    easy_rows = [e[1] for e in ev if round(e[0], 4) in keep]
-    easy_en = [e[2] * 0.5 for e in ev if round(e[0], 4) in keep]
-    easy_pos = assign_positions(easy_t, easy_rows, easy_en, BPM, seed=7)
-    easy = build_map("Prism Drive", "Prism Synth Unit", BPM, easy_t, easy_pos, TOTAL,
-                     preview_s=t0(12), approach_ms=900, version="Easy", **meta)
-    easy["audio"] = "../starter_track/audio.ogg"
-    easy["cover"] = "../starter_track/cover.jpg"
-    easy["genre"] = "Electronic"
-    easy_dir = OUT.parent / "starter_track_easy"
-    easy_dir.mkdir(parents=True, exist_ok=True)
-    (easy_dir / "map.json").write_text(json.dumps(easy, indent=2))
-    print(f"starter_track_easy: {len(easy_t)} notes, {easy['difficulty']} stars")
+    from covers import procedural_cover
+    from generate_maps import assign_positions_tech
+    from osu_format import DIFFICULTIES, build_events
+    (OUT / "cover.jpg").write_bytes(procedural_cover("prism drive starter"))
+    meta = dict(source="Bundled", creator="Prism", set_key="starter_track")
+    folders = {"Medium": OUT}
+    for f in ("starter_track_easy", "starter_track_hard", "starter_track_tech"):
+        (OUT.parent / f).mkdir(parents=True, exist_ok=True)
+    folders.update({"Easy": OUT.parent / "starter_track_easy", "Hard": OUT.parent / "starter_track_hard",
+                    "Tech": OUT.parent / "starter_track_tech"})
+    for d_i, spec in enumerate(DIFFICULTIES):
+        name = spec[0]
+        evs = build_events(fake_osu, BPM, spec)
+        times = [e[0] for e in evs]
+        holds = [e[1] for e in evs]
+        rows = [row_of.get(round(t, 3), 1) for t in times]
+        energy = [energy_of.get(round(t, 3), 0.8) for t in times]
+        fn = assign_positions_tech if spec[6] else assign_positions
+        positions = fn(times, rows, energy, BPM, seed=2026 + d_i)
+        data = build_map("Prism Drive", "Prism Synth Unit", BPM, times, positions, TOTAL,
+                         preview_s=t0(12), approach_ms=spec[5], version=name, holds=holds, **meta)
+        data["genre"] = "Electronic"
+        if folders[name] == OUT:
+            data["cover"] = "cover.jpg"
+        else:
+            data["audio"] = "../starter_track/audio.ogg"
+            data["cover"] = "../starter_track/cover.jpg"
+        (folders[name] / "map.json").write_text(json.dumps(data, indent=1))
+        print(f"starter {name}: {len(times)} notes ({sum(1 for h in holds if h)} holds), {data['difficulty']} stars")
 
 
 if __name__ == "__main__":

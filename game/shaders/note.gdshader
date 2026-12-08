@@ -1,4 +1,5 @@
-// Note skins (additive neon): 0 Neon Square, 1 Solid, 2 Thin Frame, 3 Gradient, 4 Directional.
+// Note skins (additive neon): 0 Neon Square, 1 Solid, 2 Thin Frame, 3 Gradient, 4 Directional,
+// 5 Circle, 6 Hexagon.
 // Custom image notes use note_image.gdshader instead.
 shader_type spatial;
 render_mode unshaded, cull_disabled, depth_draw_never, blend_add;
@@ -21,6 +22,12 @@ void fragment() {
 	float d = rbox(p, vec2(0.43), 0.12);
 	vec3 c = note_color.rgb;
 	vec3 col = vec3(0.0);
+	if (style == 5) {          // Circle
+		d = length(p) - 0.42;
+	} else if (style == 6) {   // Hexagon
+		vec2 q = abs(p);
+		d = max(dot(q, normalize(vec2(1.0, 1.7320508))), q.x) - 0.42;
+	}
 	if (style == 1) {          // Solid: thick bright rim (Allo-like)
 		float rim = smoothstep(0.02, 0.0, abs(d + 0.06) - 0.05);
 		col = mix(c, vec3(1.0), 0.55) * rim * 1.1 + c * exp(-max(d, 0.0) * 40.0) * 0.2;
