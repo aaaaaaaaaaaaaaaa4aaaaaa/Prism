@@ -40,7 +40,7 @@ func _ready() -> void:
 	var title := UI.label("PRISM", 76, P.ICE)
 	title.add_theme_font_override("font", UI.display_font(14))
 	brand.add_child(title)
-	left.add_child(UI.label("Aim the light. Ride the beat.", 22, P.STEEL))
+	left.add_child(UI.label("Aim. Hit. Hold the line.", 22, P.STEEL))
 	left.add_child(_rank_card())
 	var recent := _recent_row()
 	if recent != null:
@@ -53,11 +53,11 @@ func _ready() -> void:
 	pills.add_theme_constant_override("separation", 12)
 	row.add_child(pills)
 	var items := [
-		["play", "PLAY", "Pick a map and go", P.CYAN, func() -> void: shell.go("maps")],
-		["hub", "SONG HUB", "Download Nightcore & electronic maps", P.MAGENTA, func() -> void: shell.go("hub")],
-		["trophy", "PROFILES & RANK", "Career stats, PP and tiers", P.GOLD, func() -> void: shell.go("profiles")],
-		["visuals", "SKINS & VISUALS", "Cursors, notes, backgrounds + live preview", Color("a54bff"), func() -> void: shell.go("visuals")],
-		["settings", "SETTINGS", "Audio, controls, display", P.STEEL, func() -> void: shell.open_settings()],
+		["play", "PLAY", "Pick a map", P.CYAN, func() -> void: shell.go("maps")],
+		["hub", "SONG HUB", "Popular, Extreme, 500+ more", P.MAGENTA, func() -> void: shell.go("hub")],
+		["trophy", "PROFILE", "PP, tiers, achievements", P.GOLD, func() -> void: shell.go("profiles")],
+		["visuals", "SKINS", "Cursor, notes, backdrop", Color("a54bff"), func() -> void: shell.go("visuals")],
+		["settings", "SETTINGS", "Controls, offset, display", P.STEEL, func() -> void: shell.open_settings()],
 		["exit", "EXIT", "", P.CRIMSON, func() -> void: get_tree().quit()],
 	]
 	for i in items.size():

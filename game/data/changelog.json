@@ -1,6 +1,20 @@
 {
   "public": [
     {
+      "version": "Prism Release 6",
+      "date": "2026-12-08",
+      "notes": [
+        "New look: matte charcoal surfaces, crisp 1px borders, one radius scale, film grain, and color only where it matters: what's selected, incoming notes and hits.",
+        "Chakra Petch headings. Score, accuracy, combo and the live ms readout use fixed-width digits, so numbers never jitter.",
+        "Springier motion: drawers, dialogs and song cards land with weight. The grid leans with your swipes and recoils on hits, and the cursor stretches with speed (Plane Motion slider).",
+        "First-time setup: pick how you aim, tap 4 beats to set your offset, name your profile. Skippable, and you can rerun it from Settings.",
+        "Notch-safe layout, shader warm-up on boot (no first-hit stutter), background cover loading, a 3-2-1 count when resuming, and light haptic ticks.",
+        "Clear messages when you're offline, a download fails or a song's files are damaged.",
+        "Two new original tracks, Glass Horizon and Voltage Bloom. Bundled music is now original only; get everything else from the Hub.",
+        "Credits & Privacy in Settings. Auto-mapped songs follow 4-bar phrases: verses breathe, choruses build clean shapes."
+      ]
+    },
+    {
       "version": "Prism Release 5",
       "date": "2026-12-08",
       "notes": [

@@ -7,6 +7,21 @@ const P = preload("res://scripts/palette.gd")
 const Dev = preload("res://scripts/dev.gd")
 const Sfx = preload("res://scripts/sfx.gd")
 
+const CREDITS_TEXT := """[b]Prism[/b]
+Made with the Godot Engine (MIT license, godotengine.org).
+
+[b]Fonts[/b]
+Inter by Rasmus Andersson, and Chakra Petch by Cadson Demak. Both use the SIL Open Font License 1.1. License texts ship inside the app.
+
+[b]Music[/b]
+Prism Drive, Glass Horizon and Voltage Bloom are original tracks, synthesised from code for Prism.
+Songs from the Online Hub are community osu! beatmaps. They download straight from public mirrors to your phone, for your personal play. The songs and maps belong to their artists and mappers. Cover thumbnails come from assets.ppy.sh.
+
+[b]Privacy[/b]
+No account, no ads, no analytics, no tracking.
+Your profiles, scores, settings and downloaded songs stay on this device: profiles.json, settings.cfg and the beatmaps folder.
+Prism only goes online when you use the Online Hub. Then the mirror and cover servers see a normal download request from your connection.
+To erase everything, use Reset Scores and Reset Settings above, or uninstall the app."""
 const CAL_BEATS := 16
 const CAL_INTERVAL := 0.5
 const CAL_LEAD := 1.0
@@ -50,6 +65,10 @@ func _ready() -> void:
 	sb.border_width_right = 1
 	_panel.add_theme_stylebox_override("panel", sb)
 	_panel.set_anchors_preset(Control.PRESET_LEFT_WIDE)
+	var inset: Vector4 = UiFx.safe_insets(get_viewport())
+	_panel.offset_top = inset.y
+	_panel.offset_bottom = -inset.w
+	width += inset.x   # the rail grows under a left-side cutout instead of being cut off
 	_panel.offset_right = width
 	add_child(_panel)
 
@@ -66,7 +85,7 @@ func _ready() -> void:
 	v.add_theme_constant_override("separation", 10)
 	main.add_child(v)
 	v.add_child(UI.label("Options", 32, P.ICE))
-	v.add_child(UI.label("Change how Prism plays — every change applies and saves instantly.", 15, P.MAGENTA))
+	v.add_child(UI.label("Changes apply and save instantly.", 15, P.STEEL))
 	var srow := HBoxContainer.new()
 	srow.add_theme_constant_override("separation", 10)
 	v.add_child(srow)
@@ -99,7 +118,7 @@ func _ready() -> void:
 
 	_panel.position.x = -width
 	var tw := create_tween()
-	tw.tween_property(_panel, "position:x", 0.0, 0.22).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	tw.tween_property(_panel, "position:x", 0.0, 0.34).set_trans(Tween.TRANS_EXPO).set_ease(Tween.EASE_OUT)
 	if start_section != "":
 		_jump_to.call_deferred(start_section)
 
@@ -114,7 +133,9 @@ func _sections() -> Array:
 
 func _build_rail() -> Control:
 	var pc := PanelContainer.new()
-	pc.add_theme_stylebox_override("panel", UI.flat_box(Color(P.VOID, 0.6)))
+	var rail_sb := UI.flat_box(Color(P.VOID, 0.6))
+	rail_sb.content_margin_left = UiFx.safe_insets(get_viewport()).x
+	pc.add_theme_stylebox_override("panel", rail_sb)
 	pc.custom_minimum_size = Vector2(84, 0)
 	var v := VBoxContainer.new()
 	v.add_theme_constant_override("separation", 6)
@@ -180,6 +201,12 @@ func _build_section(sec: Dictionary) -> void:
 		_add_row(_action_row("Profile Switcher & Creator", "Create, switch, rename or delete local profiles.", "OPEN", P.CYAN,
 			func() -> void: shell.go("profiles")), "profile switch create rename delete", id)
 		_add_row(_career_row(), "career stats total pp rank tier plays", id)
+		_add_row(_action_row("First-Time Setup", "Aim style, tap-to-sync offset and your name. About 20 seconds.", "RUN", P.CYAN,
+			func() -> void:
+				shell.close_settings()
+				shell.show_onboarding()), "setup onboarding calibrate offset tutorial name control mode", id)
+		_add_row(_action_row("Credits & Privacy", "Licenses, music sources and what stays on your phone.", "VIEW", P.STEEL,
+			func() -> void: UI.info_modal(self, "Credits & Privacy", CREDITS_TEXT)), "credits privacy license about fonts music data", id)
 		_add_row(_action_row("Reset Settings", "Restore every option to its default.", "RESET", P.CRIMSON,
 			func() -> void: UI.confirm(self, "Reset all settings?", "Every option returns to its default value. Scores and profiles are kept.", "Reset", Settings.reset_all)),
 			"reset settings defaults", id)
@@ -348,7 +375,7 @@ func _presets_row() -> Control:
 	var v := VBoxContainer.new()
 	v.add_theme_constant_override("separation", 10)
 	pc.add_child(v)
-	v.add_child(UI.label("One tap applies a whole bundle of settings. Tweak anything afterwards.", 14, P.STEEL))
+	v.add_child(UI.label("One tap sets a whole loadout. Tweak freely after.", 14, P.STEEL))
 	var grid := GridContainer.new()
 	grid.columns = 2
 	grid.add_theme_constant_override("h_separation", 8)
@@ -394,7 +421,7 @@ func _presets_row() -> Control:
 	v.add_child(UI.label("Your presets", 16, P.ICE))
 	var mine := Settings.user_presets()
 	if mine.is_empty():
-		v.add_child(UI.label("None yet. Save your current setup below.", 13, P.STEEL))
+		v.add_child(UI.label("None saved yet.", 13, P.STEEL))
 	for preset_name in mine:
 		var row := HBoxContainer.new()
 		row.add_theme_constant_override("separation", 8)
@@ -561,7 +588,7 @@ func _calibrator_row() -> Control:
 	_cal_tap.disabled = true
 	_cal_tap.button_down.connect(_on_tap)
 	h.add_child(_cal_tap)
-	_cal_status = UI.label("Press START, then tap along with the 16 clicks. Your average error becomes the offset.", 13, P.STEEL)
+	_cal_status = UI.label("Hit START and tap with the 16 clicks. Your average lands in Universal Offset.", 13, P.STEEL)
 	_cal_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	v.add_child(_cal_status)
 	return pc
@@ -605,7 +632,7 @@ func close() -> void:
 	_cal_player.stop()
 	Settings.save_settings()
 	var tw := create_tween()
-	tw.tween_property(_panel, "position:x", -_panel.size.x, 0.18).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN)
+	tw.tween_property(_panel, "position:x", -_panel.size.x, 0.2).set_trans(Tween.TRANS_EXPO).set_ease(Tween.EASE_IN)
 	tw.parallel().tween_property(self, "modulate:a", 0.0, 0.18)
 	tw.tween_callback(queue_free)
 

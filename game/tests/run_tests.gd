@@ -50,6 +50,7 @@ func _initialize() -> void:
 	await process_frame
 	test_library_perf()
 	test_overhaul()
+	test_release_polish()
 	print("\nPrism tests: %d passed, %d failed" % [passed, failed])
 	quit(1 if failed > 0 else 0)
 
@@ -769,3 +770,59 @@ func test_overhaul() -> void:
 	check(absf((first_t - after) - 2.0) < 0.1, "skip lands 2 s before the first note (%.2f s left)" % (first_t - after))
 	check(not game._can_skip(game._song_time()), "skip hidden afterwards")
 	game.queue_free()
+
+
+func test_release_polish() -> void:
+	group("release polish")
+	var UIT = load("res://scripts/ui_theme.gd")
+	# Tabular figures: every digit has the same advance, so counters never jitter.
+	var f: Font = UIT.tabular_font()
+	var w1 := f.get_string_size("1111111", HORIZONTAL_ALIGNMENT_LEFT, -1, 34).x
+	var w8 := f.get_string_size("8888888", HORIZONTAL_ALIGNMENT_LEFT, -1, 34).x
+	check(absf(w1 - w8) < 0.5, "tabular digits are equal width (%.1f vs %.1f)" % [w1, w8])
+	check([UIT.radius_of(4), UIT.radius_of(12), UIT.radius_of(42)] == [UIT.R_SM, UIT.R_MD, UIT.R_LG], "radii snap to the 3-step scale")
+	var sb: StyleBoxFlat = UIT.accent_box(Color.RED, 0.05)
+	check(sb.bg_color.r < 0.2, "inactive accent surfaces stay charcoal")
+	check(root.get_node("UiFx").safe_insets() == Vector4.ZERO, "no safe-area inset on a desktop window")
+	# First launch vs existing players.
+	var path := "user://test_onboard.cfg"
+	DirAccess.remove_absolute(path)
+	var fresh = SettingsScript.new()
+	fresh.path = path
+	fresh.load_settings()
+	check(not bool(fresh.get_value("meta/onboarded")), "fresh install shows first-time setup")
+	fresh.free()
+	var old := ConfigFile.new()
+	old.set_value("controls", "sensitivity", 1.4)
+	old.save(path)
+	var existing = SettingsScript.new()
+	existing.path = path
+	existing.load_settings()
+	check(bool(existing.get_value("meta/onboarded")), "existing players skip setup")
+	existing.free()
+	DirAccess.remove_absolute(path)
+	# Tap-to-sync: four taps 30 ms late -> +30 ms offset.
+	var cfg = root.get_node("Settings")
+	var before := int(cfg.get_value("audio/offset_ms"))
+	var ob = load("res://scripts/onboarding.gd").new()
+	root.add_child(ob)
+	ob.start_taps()
+	ob.get("_player").stop()
+	for k in [4, 5, 6, 7]:
+		ob.on_tap(ob.LEAD + k * ob.INTERVAL + 0.03)
+	ob.on_tap(ob.LEAD + 1 * ob.INTERVAL)   # count-in taps are ignored
+	check(ob.apply_taps() and int(ob.measured_offset_ms) == 30, "4 taps 30 ms late -> +30 ms offset (%d)" % int(ob.measured_offset_ms))
+	ob.queue_free()
+	cfg.set_value("audio/offset_ms", before)
+	# Public bundle: only original, synthesised starter tracks.
+	var lib = root.get_node("SongLibrary")
+	var originals := 0
+	for d in DirAccess.get_directories_at("res://beatmaps"):
+		var m: Dictionary = lib.read_song("res://beatmaps/" + d, false)
+		if m.is_empty():
+			continue
+		if String(d).begins_with("starter_"):
+			originals += 1
+			var raw: Variant = JSON.parse_string(FileAccess.get_file_as_string("res://beatmaps/%s/map.json" % d))
+			check(String(raw.get("license", "")).begins_with("Original"), "%s is marked original" % d)
+	check(originals >= 15, "3 original tracks x 5 difficulties bundled (%d)" % originals)

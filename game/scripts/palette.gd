@@ -1,9 +1,11 @@
 ## Prism brand palette. Preload this script and read its constants.
 extends RefCounted
 
-const VOID := Color(0.035294, 0.039216, 0.058824)            # #090A0F Abyssal Obsidian
-const PANEL := Color(0.074510, 0.086275, 0.133333, 0.8)       # #131622 @ 80%
-const PANEL_SOLID := Color(0.074510, 0.086275, 0.133333, 1.0)
+const VOID := Color("0b0c10")                                 # matte charcoal base
+const PANEL := Color(0.078431, 0.086275, 0.105882, 0.92)      # #14161B raised surface @ 92%
+const PANEL_SOLID := Color("14161b")
+const LINE := Color("262a33")                                 # 1px structural borders
+const LINE_HI := Color("3a404c")                              # hovered / focused borders
 const CYAN := Color(0.0, 0.941176, 1.0)                       # #00F0FF Electric Cyan
 const CYAN_BORDER := Color(0.0, 0.941176, 1.0, 0.25)
 const MAGENTA := Color(1.0, 0.164706, 0.521569)               # #FF2A85 Hyper Magenta

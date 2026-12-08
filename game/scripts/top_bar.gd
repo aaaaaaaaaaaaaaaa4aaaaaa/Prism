@@ -19,8 +19,8 @@ var _clock_t := 0.0
 
 func _ready() -> void:
 	custom_minimum_size = Vector2(0, 72)
-	var sb := UI.flat_box(Color(P.VOID, 0.72))
-	sb.border_color = Color(P.CYAN, 0.12)
+	var sb := UI.flat_box(Color(P.VOID, 0.94))
+	sb.border_color = P.LINE
 	sb.border_width_bottom = 1
 	sb.content_margin_left = 20
 	sb.content_margin_right = 20
@@ -132,9 +132,6 @@ func set_active(key: String) -> void:
 		b.add_theme_stylebox_override("hover", hover)
 		b.add_theme_stylebox_override("pressed", UI.accent_box(P.CYAN, 0.25, 18))
 		if k == key:
-			var on := UI.accent_box(P.CYAN, 0.16, 18, 0.55)
-			on.shadow_color = Color(P.CYAN, 0.18)
-			on.shadow_size = 10
-			b.add_theme_stylebox_override("normal", on)
+			b.add_theme_stylebox_override("normal", UI.accent_box(P.CYAN, 0.16, 10, 0.7))
 		else:
 			b.add_theme_stylebox_override("normal", flat)

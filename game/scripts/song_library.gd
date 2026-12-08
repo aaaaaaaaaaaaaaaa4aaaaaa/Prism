@@ -215,14 +215,14 @@ func read_song(folder: String, with_notes: bool = true) -> Dictionary:
 		"title_unicode": str(data.get("title_unicode", "")),
 		"artist_unicode": str(data.get("artist_unicode", "")),
 		"song_source": str(data.get("song_source", "")),
-		"source_tag": "Downloaded" if is_user else ("Bundled" if folder_name.begins_with("starter_track") else "Song Pack"),
+		"source_tag": "Downloaded" if is_user else ("Bundled" if folder_name.begins_with("starter_") else "Song Pack"),
 		"bpm": float(data.get("bpm", 120.0)),
 		"difficulty": float(data.get("difficulty", 1.0)),
 		"approach_time_ms": int(data.get("approach_time_ms", 750)),
 		"preview_ms": int(data.get("preview_ms", -1)),
 		"duration_ms": int(data.get("duration_ms", int(last_ms) + 2000)),
 		"note_count": note_count,
-		"starter": folder_name.begins_with("starter_track"),
+		"starter": folder_name.begins_with("starter_"),
 		"is_user": is_user,
 	}
 	if with_notes:
@@ -278,6 +278,10 @@ func cover_texture(song: Dictionary) -> Texture2D:
 ## Cover for small UI cards: a cached square thumbnail (256 px for crisp high-DPI).
 func cover_thumb(song: Dictionary, px: int = 256) -> Texture2D:
 	return Skins.thumbnail(String(song.get("cover_path", "")), px)
+
+
+func cover_thumb_async(song: Dictionary, px: int, done: Callable) -> Texture2D:
+	return Skins.thumbnail_async(String(song.get("cover_path", "")), px, done)
 
 
 func selected() -> Dictionary:

@@ -36,21 +36,20 @@ var _loading: CanvasLayer = null
 var _fps_label: Label = null
 
 const TIPS := [
-	"Tip: drag anywhere in Trackpad mode, your finger never covers the grid.",
-	"Tip: the Side Joystick lives in Settings > Controls, or tap Controls in Song Select.",
-	"Tip: Tech maps use off-grid notes and tricky rhythms. Try them once Hard feels easy.",
-	"Tip: hold notes need you to keep the cursor on them until the beam ends.",
-	"Tip: presets in Settings switch your whole setup in one tap.",
-	"Tip: the Online Hub Library has hundreds of songs across 14 genres.",
-	"Tip: Hidden (HD) fades notes early for +6% PP.",
-	"Tip: Insane is the hardest difficulty. Find KOCMOC-tier maps in the Hub's Extreme tab.",
-	"Tip: Cursor Smoothing in Controls makes the cursor glide. Lower it for raw speed.",
-	"Tip: the results screen can fix your audio offset in one tap.",
-	"Tip: long intro? Tap SKIP INTRO to jump to two seconds before the first note.",
-	"Tip: Color Themes in Settings > Presets restyle notes, cursor and grid at once.",
-	"Tip: Render Scale in Visuals keeps weaker phones smooth and cool.",
-	"Tip: the Random button in Maps picks a song from the current list.",
-	"Tip: drop your own audio in the repo's songs/ folder and the next build maps it.",
+	"Trackpad: drag anywhere. Your thumb never covers the grid.",
+	"Side stick lives in Settings > Controls, or the CTRL chip in Maps.",
+	"Tech maps sit off the grid. Save them for when Hard feels easy.",
+	"Holds: stay on the beam until it ends. Letting go breaks combo.",
+	"Presets swap your whole loadout in one tap.",
+	"Hidden fades notes early. +6% PP.",
+	"Insane is where the 7-star sets live. Check the Extreme tab.",
+	"Floaty aim? Drop Cursor Smoothing toward 0%.",
+	"Consistently late? Results can fix your offset in one tap.",
+	"Long intro? SKIP INTRO lands you two seconds before the first note.",
+	"Color themes restyle notes, cursor and grid together.",
+	"Frame drops? Lower Render Scale. The UI stays sharp.",
+	"Can't pick? Random, top right of Maps.",
+	"Read the pattern, not the note. Shapes repeat by the bar.",
 ]
 var _last_mods: Dictionary = {}
 
@@ -126,8 +125,7 @@ func _run_loading_screen() -> void:
 	if current_name == "home":
 		go("home")   # rebuild with the scanned library (Jump back in row)
 	set_progress.call(0.85, "Warming up shaders...")
-	for i in 4:
-		await get_tree().process_frame
+	await _warm_up_shaders()
 	set_progress.call(1.0, "%d maps ready" % SongLibrary.songs.size())
 	while Time.get_ticks_msec() - started < 1300:
 		await get_tree().process_frame
@@ -138,6 +136,22 @@ func _run_loading_screen() -> void:
 	_loading.queue_free()
 	_loading = null
 	_update_music()
+	if not bool(Settings.get_value("meta/onboarded")):
+		show_onboarding()
+
+
+## First-launch setup over the home screen (also reachable from Settings).
+func show_onboarding() -> void:
+	var layer := CanvasLayer.new()
+	layer.layer = 40
+	add_child(layer)
+	var ob: Control = load("res://scripts/onboarding.gd").new()
+	ob.theme = UI.make_theme()
+	ob.finished.connect(func() -> void:
+		layer.queue_free()
+		if current_name == "home":
+			go("home"))
+	layer.add_child(ob)
 
 
 # ------------------------------------------------------------------ dev overlay
@@ -160,6 +174,28 @@ func _process(delta: float) -> void:
 	_fps_label.visible = Dev.show_fps
 	if Dev.show_fps:
 		_fps_label.text = "%d FPS  ·  %.1f ms" % [Engine.get_frames_per_second(), delta * 1000.0]
+
+
+## Renders one of everything the gameplay stage draws (note, hold beam, cursor,
+## trail, burst particles, shockwave, miss flash) behind the loading screen, so the
+## GPU compiles those pipelines now instead of stuttering on the first hit.
+func _warm_up_shaders() -> void:
+	var s := StageScript.new()
+	add_child(s)
+	await get_tree().process_frame
+	var n: MeshInstance3D = s.acquire_note()
+	s.place_note(n, Vector2.ZERO, -1.5, 1.0, 0.5, Vector2(1, 0))
+	var h: MeshInstance3D = s.acquire_hold()
+	s.place_hold(h, Vector2(1, 0), -1.5, -4.0, 1.0, true)
+	s.set_cursor(Vector2(0.3, 0.2), 0.016)
+	s.hit_fx(Vector2.ZERO)
+	s.miss_fx()
+	for i in 4:
+		s.set_cursor(Vector2(0.3 + i * 0.05, 0.2), 0.016)
+		s.update_fx(0.016, 1.0 + i * 0.016, 120.0)
+		await get_tree().process_frame
+	s.queue_free()
+	await get_tree().process_frame
 
 
 # ------------------------------------------------------------------ menu music
@@ -218,7 +254,7 @@ func _build_background() -> void:
 	bg_stage.autopilot = true
 	bg_viewport.add_child(bg_stage)
 	var dim := ColorRect.new()
-	dim.color = Color(P.VOID, 0.55)
+	dim.color = Color(P.VOID, 0.66)
 	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
 	dim.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	layer.add_child(dim)
@@ -238,6 +274,8 @@ func _build_ui() -> void:
 	v.add_theme_constant_override("separation", 0)
 	v.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	ui_root.add_child(v)
+	UiFx.apply_safe_area(v)   # keep the top bar and screens clear of notches
+	_add_grain()
 	top_bar = TopBarScript.new()
 	top_bar.shell = self
 	v.add_child(top_bar)
@@ -245,6 +283,22 @@ func _build_ui() -> void:
 	host.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	host.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	v.add_child(host)
+
+
+## Static film grain over everything at 3% opacity: takes the "flat digital" edge
+## off the charcoal surfaces without any per-frame cost.
+func _add_grain() -> void:
+	var layer := CanvasLayer.new()
+	layer.layer = 60
+	add_child(layer)
+	var tr := TextureRect.new()
+	tr.texture = UI.grain_texture()
+	tr.stretch_mode = TextureRect.STRETCH_TILE
+	tr.set_anchors_preset(Control.PRESET_FULL_RECT)
+	tr.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	tr.modulate = Color(1, 1, 1, 0.03)
+	tr.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	layer.add_child(tr)
 
 
 ## Switch to a top-level screen: home, maps, hub, visuals, profiles, info.
@@ -270,7 +324,7 @@ func go(screen_name: String) -> void:
 	scr.position.y = 18.0
 	var tw := scr.create_tween().set_parallel()
 	tw.tween_property(scr, "modulate:a", 1.0, 0.22).set_ease(Tween.EASE_OUT)
-	tw.tween_property(scr, "position:y", 0.0, 0.28).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	tw.tween_property(scr, "position:y", 0.0, 0.38).set_trans(Tween.TRANS_EXPO).set_ease(Tween.EASE_OUT)
 	_update_music()
 
 
@@ -302,7 +356,15 @@ func close_settings() -> void:
 func start_game(song: Dictionary, mods: Dictionary) -> void:
 	if song.is_empty():
 		return
-	SongLibrary.ensure_notes(song)   # notes are loaded only when a map is played
+	var audio := String(song.get("audio_path", ""))
+	if audio == "" or not (ResourceLoader.exists(audio) or FileAccess.file_exists(audio)):
+		if current != null:
+			UI.toast(current, "Can't find this song's audio. Re-download it from the Hub.", P.CRIMSON)
+		return
+	if SongLibrary.ensure_notes(song).is_empty():   # notes are loaded only when a map is played
+		if current != null:
+			UI.toast(current, "This map file is damaged. Re-download it from the Hub.", P.CRIMSON)
+		return
 	if not _last_song.is_empty() and not is_same(_last_song, song):
 		SongLibrary.drop_notes(_last_song)
 	_last_song = song

@@ -45,17 +45,53 @@ func _on_node_added(n: Node) -> void:
 		c.mouse_filter = Control.MOUSE_FILTER_PASS
 
 
+## Display safe area (notches, punch-hole cameras, rounded corners) as insets in
+## canvas units: Vector4(left, top, right, bottom). Zero on desktops.
+func safe_insets(vp: Viewport = null) -> Vector4:
+	if vp == null:
+		vp = get_viewport()
+	var screen := Vector2(DisplayServer.screen_get_size())
+	var safe := DisplayServer.get_display_safe_area()
+	if screen.x <= 0.0 or screen.y <= 0.0 or safe.size.x <= 0 or safe.size.y <= 0:
+		return Vector4.ZERO
+	var k := vp.get_visible_rect().size / screen
+	return Vector4(maxf(safe.position.x, 0.0) * k.x, maxf(safe.position.y, 0.0) * k.y,
+		maxf(screen.x - safe.end.x, 0.0) * k.x, maxf(screen.y - safe.end.y, 0.0) * k.y)
+
+
+## Keeps a full-rect Control inside the safe area (re-applied on rotation/resize).
+func apply_safe_area(c: Control, extra: float = 0.0) -> void:
+	var fit := func() -> void:
+		if not is_instance_valid(c):
+			return
+		var s := safe_insets(c.get_viewport())
+		c.offset_left = s.x + (extra if s.x > 0.0 else 0.0)
+		c.offset_top = s.y
+		c.offset_right = -s.z - (extra if s.z > 0.0 else 0.0)
+		c.offset_bottom = -s.w
+	fit.call()
+	c.get_viewport().size_changed.connect(fit)
+
+
 func _squish(b: BaseButton, to: float) -> void:
 	if not is_instance_valid(b) or not b.is_inside_tree():
 		return
 	b.pivot_offset = b.size * 0.5
 	var tw := b.create_tween()
-	tw.tween_property(b, "scale", Vector2(to, to), 0.07 if to < 1.0 else 0.12).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	# Press: quick expo dip. Release: springy BACK overshoot back to rest.
+	if to < 1.0:
+		tw.tween_property(b, "scale", Vector2(to, to), 0.07).set_trans(Tween.TRANS_EXPO).set_ease(Tween.EASE_OUT)
+	else:
+		tw.tween_property(b, "scale", Vector2(to, to), 0.24).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 
 
 func _play_tap() -> void:
 	var s = get_node_or_null("/root/Settings")
-	if s == null or not bool(s.get_value("audio/ui_sounds")):
+	if s == null:
+		return
+	if bool(s.get_value("controls/haptics")):
+		Input.vibrate_handheld(6)   # light tick under the thumb
+	if not bool(s.get_value("audio/ui_sounds")):
 		return
 	_tap.volume_db = s.sfx_db() - 6.0
 	_tap.play()

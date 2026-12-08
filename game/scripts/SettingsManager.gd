@@ -38,7 +38,8 @@ const DEFAULTS := {
 	"controls/haptics": true,
 	"controls/smoothing": 0.35,
 	"controls/joy_side": 1,
-	"meta/settings_rev": 4,
+	"meta/settings_rev": 5,
+	"meta/onboarded": false,
 	"controls/joy_radius": 120,
 	"controls/joy_deadzone": 0.08,
 	"controls/joy_curve": 1.3,
@@ -47,7 +48,7 @@ const DEFAULTS := {
 	"controls/joy_speed": 6.0,
 	"controls/gamepad": true,
 	"display/target_fps": 2,
-	"display/glow": 1.0,
+	"display/glow": 0.6,
 	"display/render_scale": 1.0,
 	"display/fov_kick": true,
 	"display/fov_kick_strength": 1.0,
@@ -72,6 +73,7 @@ const DEFAULTS := {
 	"visuals/tunnel_speed": 1.0,
 	"visuals/beat_pulse": 1.0,
 	"display/camera_follow": 1.0,
+	"display/grid_motion": 1.0,
 	"display/miss_flash": 1.0,
 	"hud/judgements": true,
 	"skin/grid_style": 1,
@@ -113,29 +115,29 @@ const SECTIONS := [
 	{"id": "profile", "title": "Profile & Data", "icon": "profile"},
 ]
 const SCHEMA := [
-	{"section": "gameplay", "key": "controls/use_map_approach", "label": "Use Each Map's Approach Time", "type": "toggle"},
-	{"section": "gameplay", "key": "controls/approach_ms", "label": "Approach Time (AR)", "type": "slider", "min": 300, "max": 1500, "step": 25, "fmt": "ms"},
-	{"section": "gameplay", "key": "controls/hit_window_ms", "label": "Hit Window", "type": "slider", "min": 60, "max": 200, "step": 5, "fmt": "ms_pm", "hint": "How late a note can still be hit. Wider is easier."},
-	{"section": "gameplay", "key": "controls/hitbox", "label": "Hit Forgiveness", "type": "slider", "min": 0.0, "max": 0.35, "step": 0.01, "fmt": "cells", "hint": "Extra reach around each note, in grid cells (also helps swipes)."},
+	{"section": "gameplay", "key": "controls/use_map_approach", "label": "Use Map AR", "type": "toggle", "hint": "Each map sets its own approach rate. Off = your AR below."},
+	{"section": "gameplay", "key": "controls/approach_ms", "label": "Approach Rate (AR)", "type": "slider", "min": 300, "max": 1500, "step": 25, "fmt": "ms"},
+	{"section": "gameplay", "key": "controls/hit_window_ms", "label": "Hit Window", "type": "slider", "min": 60, "max": 200, "step": 5, "fmt": "ms_pm", "hint": "Timing leniency. Wider = easier, lower PP ceiling."},
+	{"section": "gameplay", "key": "controls/hitbox", "label": "Hitbox Padding", "type": "slider", "min": 0.0, "max": 0.35, "step": 0.01, "fmt": "cells", "hint": "Extra reach around each note, in cells."},
 	{"section": "gameplay", "key": "play/no_fail", "label": "No Fail", "type": "toggle"},
-	{"section": "gameplay", "key": "play/ranked", "label": "Ranked Mode (earn PP)", "type": "toggle", "hint": "Turn off for Casual / Practice runs that never change your PP."},
+	{"section": "gameplay", "key": "play/ranked", "label": "Ranked (earn PP)", "type": "toggle", "hint": "Off = casual. Scores stay out of your PP."},
 	{"section": "controls", "key": "controls/mode", "label": "Control Mode", "type": "choice", "options": CONTROL_MODES},
-	{"section": "controls", "key": "controls/sensitivity", "label": "Sensitivity", "type": "slider", "min": 0.5, "max": 3.0, "step": 0.05, "fmt": "x", "hint": "Trackpad speed, and joystick reach / speed."},
-	{"section": "controls", "key": "controls/smoothing", "label": "Cursor Smoothing", "type": "slider", "min": 0.0, "max": 1.0, "step": 0.05, "fmt": "pct", "hint": "Glides the cursor between touch updates. 0% = raw input, higher = silkier."},
+	{"section": "controls", "key": "controls/sensitivity", "label": "Sensitivity", "type": "slider", "min": 0.5, "max": 3.0, "step": 0.05, "fmt": "x", "hint": "Trackpad speed; stick reach and speed."},
+	{"section": "controls", "key": "controls/smoothing", "label": "Cursor Smoothing", "type": "slider", "min": 0.0, "max": 1.0, "step": 0.05, "fmt": "pct", "hint": "0% = raw input. Higher = smoother glide, a hair of lag."},
 	{"section": "controls", "key": "controls/joy_side", "label": "Joystick Side", "type": "choice", "options": ["Left", "Right"]},
 	{"section": "controls", "key": "controls/joy_response", "label": "Joystick Response", "type": "choice", "options": ["Position (aim)", "Velocity (steer)"]},
-	{"section": "controls", "key": "controls/joy_floating", "label": "Floating Joystick (starts where you touch)", "type": "toggle"},
-	{"section": "controls", "key": "controls/joy_radius", "label": "Joystick Radius", "type": "slider", "min": 60, "max": 220, "step": 5, "fmt": "px"},
-	{"section": "controls", "key": "controls/joy_deadzone", "label": "Joystick Deadzone", "type": "slider", "min": 0.0, "max": 0.4, "step": 0.01, "fmt": "pct"},
-	{"section": "controls", "key": "controls/joy_curve", "label": "Joystick Curve", "type": "slider", "min": 1.0, "max": 3.0, "step": 0.05, "fmt": "x", "hint": "Above 1 gives finer control near the centre."},
-	{"section": "controls", "key": "controls/joy_speed", "label": "Velocity Speed", "type": "slider", "min": 2.0, "max": 14.0, "step": 0.5, "fmt": "cps"},
-	{"section": "controls", "key": "controls/gamepad", "label": "Gamepad / Controller Stick", "type": "toggle", "hint": "Bluetooth or USB controllers: left stick aims, Start pauses, Back restarts."},
-	{"section": "controls", "key": "controls/haptics", "label": "Haptic Vibration", "type": "toggle"},
+	{"section": "controls", "key": "controls/joy_floating", "label": "Floating Stick", "type": "toggle"},
+	{"section": "controls", "key": "controls/joy_radius", "label": "Stick Radius", "type": "slider", "min": 60, "max": 220, "step": 5, "fmt": "px"},
+	{"section": "controls", "key": "controls/joy_deadzone", "label": "Stick Deadzone", "type": "slider", "min": 0.0, "max": 0.4, "step": 0.01, "fmt": "pct"},
+	{"section": "controls", "key": "controls/joy_curve", "label": "Stick Curve", "type": "slider", "min": 1.0, "max": 3.0, "step": 0.05, "fmt": "x", "hint": "Above 1 = finer aim near centre."},
+	{"section": "controls", "key": "controls/joy_speed", "label": "Steer Speed", "type": "slider", "min": 2.0, "max": 14.0, "step": 0.5, "fmt": "cps"},
+	{"section": "controls", "key": "controls/gamepad", "label": "Controller", "type": "toggle", "hint": "Left stick aims. Start pauses, Back retries."},
+	{"section": "controls", "key": "controls/haptics", "label": "Haptics", "type": "toggle"},
 	{"section": "skin", "key": "skin/grid_style", "label": "Grid Style", "type": "choice", "options": GRID_STYLES},
 	{"section": "skin", "key": "skin/grid_color", "label": "Grid Color", "type": "color"},
 	{"section": "skin", "key": "skin/note_style", "label": "Note Style", "type": "choice", "options": NOTE_STYLES},
 	{"section": "skin", "key": "skin/note_color", "label": "Note Color", "type": "color"},
-	{"section": "skin", "key": "skin/note_size", "label": "Note Size", "type": "slider", "min": 0.6, "max": 1.3, "step": 0.05, "fmt": "x", "hint": "Visual size only; hit forgiveness is in Gameplay."},
+	{"section": "skin", "key": "skin/note_size", "label": "Note Size", "type": "slider", "min": 0.6, "max": 1.3, "step": 0.05, "fmt": "x", "hint": "Visual only. Hitbox Padding sets reach."},
 	{"section": "skin", "key": "skin/hit_effect", "label": "Hit Effect", "type": "choice", "options": HIT_EFFECTS},
 	{"section": "skin", "key": "skin/cursor_style", "label": "Cursor Style", "type": "choice", "options": CURSOR_STYLES},
 	{"section": "skin", "key": "skin/cursor_color", "label": "Cursor Color", "type": "color"},
@@ -143,39 +145,40 @@ const SCHEMA := [
 	{"section": "skin", "key": "display/cursor_trail", "label": "Cursor Trail", "type": "toggle"},
 	{"section": "skin", "key": "skin/trail_color", "label": "Trail Color", "type": "color"},
 	{"section": "skin", "key": "skin/trail_length", "label": "Trail Length", "type": "slider", "min": 0.04, "max": 0.4, "step": 0.01, "fmt": "s"},
-	{"section": "skin", "key": "visuals/cover_backdrop", "label": "Song Cover as Backdrop", "type": "toggle"},
+	{"section": "skin", "key": "visuals/cover_backdrop", "label": "Cover Backdrop", "type": "toggle"},
 	{"section": "skin", "key": "visuals/dim", "label": "Background Dim", "type": "slider", "min": 0.0, "max": 0.95, "step": 0.01, "fmt": "pct"},
 	{"section": "skin", "key": "visuals/tunnel_speed", "label": "Tunnel Speed", "type": "slider", "min": 0.0, "max": 3.0, "step": 0.1, "fmt": "x"},
-	{"section": "skin", "key": "visuals/beat_pulse", "label": "Beat Pulse", "type": "slider", "min": 0.0, "max": 2.0, "step": 0.05, "fmt": "x", "hint": "How hard the tunnel and background throb on the beat."},
-	{"section": "skin", "key": "display/camera_follow", "label": "Camera Follow", "type": "slider", "min": 0.0, "max": 2.0, "step": 0.05, "fmt": "x", "hint": "How much the view leans toward the cursor. 0 = locked camera."},
+	{"section": "skin", "key": "visuals/beat_pulse", "label": "Beat Pulse", "type": "slider", "min": 0.0, "max": 2.0, "step": 0.05, "fmt": "x", "hint": "How hard the tunnel throbs on the beat."},
+	{"section": "skin", "key": "display/camera_follow", "label": "Camera Follow", "type": "slider", "min": 0.0, "max": 2.0, "step": 0.05, "fmt": "x", "hint": "View leans toward the cursor. 0 = locked."},
+	{"section": "skin", "key": "display/grid_motion", "label": "Plane Motion", "type": "slider", "min": 0.0, "max": 1.5, "step": 0.05, "fmt": "x", "hint": "Grid lean, hit recoil and cursor stretch. 0 = rock solid."},
 	{"section": "skin", "key": "display/miss_flash", "label": "Miss Flash", "type": "slider", "min": 0.0, "max": 1.0, "step": 0.05, "fmt": "pct"},
-	{"section": "skin", "key": "display/glow", "label": "Glow Intensity", "type": "slider", "min": 0.0, "max": 2.0, "step": 0.05, "fmt": "x"},
-	{"section": "skin", "key": "display/render_scale", "label": "Render Scale (3D)", "type": "slider", "min": 0.5, "max": 1.0, "step": 0.05, "fmt": "pct", "hint": "Lower = smoother and cooler on weaker phones. Menus and text stay sharp."},
+	{"section": "skin", "key": "display/glow", "label": "Bloom", "type": "slider", "min": 0.0, "max": 2.0, "step": 0.05, "fmt": "x"},
+	{"section": "skin", "key": "display/render_scale", "label": "Render Scale (3D)", "type": "slider", "min": 0.5, "max": 1.0, "step": 0.05, "fmt": "pct", "hint": "Lower = higher FPS on weak phones. UI stays sharp."},
 	{"section": "skin", "key": "display/target_fps", "label": "Target FPS", "type": "choice", "options": FPS_CHOICES},
-	{"section": "hud", "key": "hud/combo", "label": "Combo Counter", "type": "toggle"},
-	{"section": "hud", "key": "hud/accuracy", "label": "Accuracy %", "type": "toggle"},
-	{"section": "hud", "key": "hud/grade", "label": "Grade Badge", "type": "toggle"},
+	{"section": "hud", "key": "hud/combo", "label": "Combo", "type": "toggle"},
+	{"section": "hud", "key": "hud/accuracy", "label": "Accuracy", "type": "toggle"},
+	{"section": "hud", "key": "hud/grade", "label": "Grade", "type": "toggle"},
 	{"section": "hud", "key": "hud/score", "label": "Score", "type": "toggle"},
-	{"section": "hud", "key": "hud/judgements", "label": "Judgement Text (PERFECT / GREAT)", "type": "toggle"},
-	{"section": "hud", "key": "hud/counters", "label": "Misses / Notes Counters", "type": "toggle"},
-	{"section": "hud", "key": "hud/progress", "label": "Progress & Health Bars", "type": "toggle"},
-	{"section": "hud", "key": "display/hit_error_bar", "label": "Hit Error Bar (ms)", "type": "toggle"},
-	{"section": "hud", "key": "display/fov_kick", "label": "Camera FOV Pulse", "type": "toggle"},
-	{"section": "hud", "key": "display/fov_kick_strength", "label": "FOV Pulse Intensity", "type": "slider", "min": 0.0, "max": 2.0, "step": 0.05, "fmt": "x"},
-	{"section": "audio", "key": "audio/master_volume", "label": "Master Volume", "type": "slider", "min": 0.0, "max": 1.0, "step": 0.01, "fmt": "pct"},
-	{"section": "audio", "key": "audio/music_volume", "label": "Music Volume", "type": "slider", "min": 0.0, "max": 1.0, "step": 0.01, "fmt": "pct"},
-	{"section": "audio", "key": "audio/sfx_volume", "label": "Hit SFX Volume", "type": "slider", "min": 0.0, "max": 1.0, "step": 0.01, "fmt": "pct"},
-	{"section": "audio", "key": "audio/hit_sound", "label": "Hit Sound Style", "type": "choice", "options": HIT_SOUNDS},
-	{"section": "audio", "key": "audio/menu_music", "label": "Menu Music Volume", "type": "slider", "min": 0.0, "max": 1.0, "step": 0.01, "fmt": "pct"},
-	{"section": "audio", "key": "audio/ui_sounds", "label": "Menu Tap Sounds", "type": "toggle"},
-	{"section": "audio", "key": "audio/offset_ms", "label": "Audio Offset", "type": "slider", "min": -200, "max": 200, "step": 1, "fmt": "ms_signed", "hint": "Positive if notes feel early. Use Tap to Calibrate below."},
+	{"section": "hud", "key": "hud/judgements", "label": "Judgements", "type": "toggle"},
+	{"section": "hud", "key": "hud/counters", "label": "Hit Counters", "type": "toggle"},
+	{"section": "hud", "key": "hud/progress", "label": "Progress + HP Bars", "type": "toggle"},
+	{"section": "hud", "key": "display/hit_error_bar", "label": "Hit Error Meter", "type": "toggle"},
+	{"section": "hud", "key": "display/fov_kick", "label": "FOV Kick", "type": "toggle"},
+	{"section": "hud", "key": "display/fov_kick_strength", "label": "FOV Kick Strength", "type": "slider", "min": 0.0, "max": 2.0, "step": 0.05, "fmt": "x"},
+	{"section": "audio", "key": "audio/master_volume", "label": "Master", "type": "slider", "min": 0.0, "max": 1.0, "step": 0.01, "fmt": "pct"},
+	{"section": "audio", "key": "audio/music_volume", "label": "Music", "type": "slider", "min": 0.0, "max": 1.0, "step": 0.01, "fmt": "pct"},
+	{"section": "audio", "key": "audio/sfx_volume", "label": "Hitsounds", "type": "slider", "min": 0.0, "max": 1.0, "step": 0.01, "fmt": "pct"},
+	{"section": "audio", "key": "audio/hit_sound", "label": "Hitsound", "type": "choice", "options": HIT_SOUNDS},
+	{"section": "audio", "key": "audio/menu_music", "label": "Menu Music", "type": "slider", "min": 0.0, "max": 1.0, "step": 0.01, "fmt": "pct"},
+	{"section": "audio", "key": "audio/ui_sounds", "label": "UI Clicks", "type": "toggle"},
+	{"section": "audio", "key": "audio/offset_ms", "label": "Universal Offset", "type": "slider", "min": -200, "max": 200, "step": 1, "fmt": "ms_signed", "hint": "Notes feel early? Go positive. Or tap to calibrate."},
 ]
 
 ## Built-in presets: each one is a bundle of settings applied in one tap.
 const PRESET_PATH := "user://presets.json"
 const BUILTIN_PRESETS := {
 	"Balanced": {"controls/mode": 0, "controls/sensitivity": 1.4, "controls/hit_window_ms": 130, "controls/hitbox": 0.12,
-		"controls/use_map_approach": true, "skin/grid_style": 1, "visuals/tunnel": true, "display/glow": 1.0,
+		"controls/use_map_approach": true, "skin/grid_style": 1, "visuals/tunnel": true, "display/glow": 0.6,
 		"display/fov_kick": true, "display/cursor_trail": true, "hud/counters": false},
 	"Pro Trackpad": {"controls/smoothing": 0.15, "controls/mode": 0, "controls/sensitivity": 1.9, "controls/hit_window_ms": 105, "controls/hitbox": 0.06,
 		"skin/grid_style": 1,
@@ -234,6 +237,8 @@ func load_settings() -> void:
 				values[key] = _coerce(key, cfg.get_value(parts[0], parts[1]))
 		# Rev 2: the side joystick moved to the right by default (most players aim
 		# with the right thumb), so older saves that still had Left move over once.
+		if not cfg.has_section_key("meta", "onboarded"):
+			values["meta/onboarded"] = true   # existing players skip first-launch setup
 		var rev := int(cfg.get_value("meta", "settings_rev", 1))
 		if rev < 2:
 			values["controls/joy_side"] = 1
@@ -247,6 +252,8 @@ func load_settings() -> void:
 				values["skin/note_style"] = NOTE_CUSTOM
 			if int(values["skin/cursor_style"]) == 6:
 				values["skin/cursor_style"] = CURSOR_CUSTOM
+		if rev < 5 and is_equal_approx(float(values["display/glow"]), 1.0):
+			values["display/glow"] = 0.6   # rev 5: calmer default bloom (only if never changed)
 	values["meta/settings_rev"] = DEFAULTS["meta/settings_rev"]
 	apply_all()
 

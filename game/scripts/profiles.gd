@@ -211,7 +211,7 @@ func _fill_detail() -> void:
 		del.pressed.connect(func() -> void: UI.confirm(self, "Delete %s?" % p["name"], "This profile and all of its scores are removed from this device.", "Delete", func() -> void: ProfileManager.delete_profile(p["id"])))
 		actions.add_child(del)
 	else:
-		actions.add_child(UI.label("This is the active profile. Switch to another one to delete it.", 14, P.STEEL))
+		actions.add_child(UI.label("Active profile. Switch away to delete it.", 14, P.STEEL))
 	actions.add_child(UI.spacer())
 	var reset := UI.button("Reset scores", 15, P.CRIMSON)
 	reset.pressed.connect(func() -> void: UI.confirm(self, "Reset scores?", "Erase the scores, PP and history of %s." % p["name"], "Erase", func() -> void: ProfileManager.reset_scores(p["id"])))
@@ -238,7 +238,7 @@ func _fill_detail() -> void:
 		return
 	var rows: Array = ProfileManager.top_plays(p, 15) if _tab == 0 else p["history"]
 	if rows.is_empty():
-		_detail.add_child(UI.label("No runs yet — go play something!", 16, P.STEEL))
+		_detail.add_child(UI.label("No plays yet.", 16, P.STEEL))
 	for i in rows.size():
 		_detail.add_child(_run_row(i + 1, rows[i]))
 
@@ -277,7 +277,7 @@ func _fill_achievements(p: Dictionary) -> void:
 
 
 func _fill_hall_of_fame() -> void:
-	_detail.add_child(UI.label("Every profile on this device, ranked by total PP.", 15, P.STEEL))
+	_detail.add_child(UI.label("Every profile on this device, by total PP.", 15, P.STEEL))
 	var rows := ProfileManager.hall_of_fame()
 	for i in rows.size():
 		var r: Dictionary = rows[i]

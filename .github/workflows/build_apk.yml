@@ -32,6 +32,11 @@ on:
         required: false
         default: "300"
         type: string
+      release_version:
+        description: "Publish a versioned release too, e.g. 1.0.0 (tag v1.0.0). Blank = rolling 'latest' only"
+        required: false
+        default: ""
+        type: string
   # The private Prism-Dev repo calls this same workflow to build the dev APK
   # ("Prism Dev", com.prism.rhythm.dev) from this repo's code, and publishes it there.
   workflow_call:
@@ -64,6 +69,7 @@ env:
   GODOT_RELEASE: "4.3-stable"
   TEMPLATE_DIR_NAME: "4.3.stable"
   FLAVOR: ${{ inputs.flavor || 'release' }}
+  RELEASE_VERSION: ${{ github.event.inputs.release_version || '' }}
   APK_NAME: ${{ inputs.flavor == 'dev' && 'PrismDev.apk' || 'Prism.apk' }}
   ANDROID_BUILD_TOOLS: "34.0.0"
   ANDROID_PLATFORM: "android-34"
@@ -98,7 +104,11 @@ jobs:
 
       # Downloaded songs + their index persist between runs, so the same
       # beatmap set is never downloaded twice.
+      # Fetched osu! songs are copyrighted, so only the private dev build bundles
+      # them. The public APK ships original synthesised tracks + songs/; players
+      # download anything else themselves from the in-app Hub.
       - name: Restore song cache
+        if: env.FLAVOR == 'dev'
         uses: actions/cache@v4
         with:
           path: build/downloads
@@ -106,6 +116,7 @@ jobs:
           restore-keys: prism-songs-
 
       - name: Fetch songs (osu! mirrors, Internet Archive fallback)
+        if: env.FLAVOR == 'dev'
         continue-on-error: true
         timeout-minutes: 30
         env:
@@ -132,6 +143,7 @@ jobs:
           python -c "import json; c=json.load(open('game/data/catalog.json')); print(len(c['songs']), 'songs in catalog,', len(c.get('popular', [])), 'popular,', len(c.get('extreme', [])), 'extreme'); [print('  X#%d %s - %s (%.2f stars)' % (p['r'], p['a'], p['t'], p['st'])) for p in c.get('extreme', [])[:15]]; [print('  #%d %s - %s (%d plays)' % (p['r'], p['a'], p['t'], p['p'])) for p in c.get('popular', [])[:25]]"
 
       - name: Generate beatmaps + covers (osu! timing or librosa, -14 LUFS)
+        if: env.FLAVOR == 'dev'
         continue-on-error: true
         timeout-minutes: 45
         run: |
@@ -310,7 +322,10 @@ jobs:
           done
           # Give every CI build a higher versionCode so Android installs it as an update.
           sed -i "s/^version\/code=.*/version\/code=${{ github.run_number }}/" game/export_presets.cfg
-          sed -i "s/^version\/name=.*/version\/name=\"1.0.${{ github.run_number }}\"/" game/export_presets.cfg
+          VNAME="${RELEASE_VERSION:-1.0.${{ github.run_number }}}"
+          sed -i "s/^version\/name=.*/version\/name=\"${VNAME}\"/" game/export_presets.cfg
+          sed -i "s/^config\/version=.*/config\/version=\"${VNAME}\"/" game/project.godot
+          echo "VERSION_NAME=${VNAME}" >> "$GITHUB_ENV"
           {
             echo "GODOT_ANDROID_KEYSTORE_DEBUG_PATH=$KEYSTORE"
             echo "GODOT_ANDROID_KEYSTORE_DEBUG_USER=androiddebugkey"
@@ -326,10 +341,40 @@ jobs:
       - name: Run GDScript tests (PP, tiers, profiles, settings, osu! conversion, skins, covers)
         run: timeout 300 godot --headless --path game -s res://tests/run_tests.gd
 
+      # Release signing: add these repository secrets to sign with your own key
+      # (Settings > Secrets and variables > Actions):
+      #   ANDROID_KEYSTORE_BASE64  base64 of your .jks / .keystore
+      #   ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD
+      # Without them the build is signed with the cached generated key as before.
+      # Note: switching keys once means players uninstall the old build first.
+      - name: Release keystore from secrets (optional)
+        if: env.FLAVOR != 'dev'
+        env:
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KS_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -z "$KS_B64" ] || [ -z "$KS_PASS" ] || [ -z "$KS_ALIAS" ]; then
+            echo "No release keystore secrets: signing with the generated key."
+            exit 0
+          fi
+          echo "$KS_B64" | base64 -d > "$HOME/release.keystore"
+          keytool -list -keystore "$HOME/release.keystore" -storepass "$KS_PASS" > /dev/null
+          {
+            echo "GODOT_ANDROID_KEYSTORE_RELEASE_PATH=$HOME/release.keystore"
+            echo "GODOT_ANDROID_KEYSTORE_RELEASE_USER=$KS_ALIAS"
+            echo "GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD=${KEY_PASS:-$KS_PASS}"
+            echo "EXPORT_MODE=release"
+          } >> "$GITHUB_ENV"
+          echo "Signing with the release keystore from secrets."
+
       - name: Export Android APK
         run: |
           mkdir -p build
-          timeout 900 godot --headless --path game --export-debug "Android" "../build/${APK_NAME}" 2>&1 | tee build-export.log
+          MODE="--export-${EXPORT_MODE:-debug}"
+          echo "Export: $MODE, version ${VERSION_NAME}"
+          timeout 900 godot --headless --path game $MODE "Android" "../build/${APK_NAME}" 2>&1 | tee build-export.log
           if [ ! -s "build/${APK_NAME}" ]; then
             echo "::error::Godot did not produce build/${APK_NAME}. See the export log above."
             exit 1
@@ -382,3 +427,18 @@ jobs:
           make_latest: true
           prerelease: false
           overwrite_files: true
+
+      - name: Publish versioned release (tag v<release_version>)
+        if: github.event_name == 'workflow_dispatch' && env.FLAVOR != 'dev' && env.RELEASE_VERSION != ''
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ env.RELEASE_VERSION }}
+          target_commitish: ${{ github.sha }}
+          name: Prism v${{ env.RELEASE_VERSION }}
+          body: |
+            Prism v${{ env.RELEASE_VERSION }}. Tap **Prism.apk** below to download and install.
+
+            Commit: ${{ github.sha }}
+          files: build/${{ env.APK_NAME }}
+          make_latest: false
+          prerelease: false
