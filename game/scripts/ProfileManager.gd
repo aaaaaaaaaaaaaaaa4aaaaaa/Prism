@@ -33,6 +33,18 @@ const ACHIEVEMENTS := {
 	"night_owl": ["Night Owl", "Play between midnight and 4 AM.", "clock"],
 	"collector": ["Collector", "Download a song from the Online Hub.", "download"],
 	"marathon": ["Marathon", "Hit 10,000 notes in total.", "maps"],
+	"insane_clear": ["Insanity", "Clear an Insane difficulty.", "star"],
+	"insane_s": ["Beyond Limits", "Get an S or better on Insane.", "trophy"],
+	"stars_7": ["Hypergiant", "Clear a 7-star map.", "star"],
+	"combo_1000": ["Thousand Strong", "Reach a 1,000 combo.", "trophy"],
+	"plays_500": ["Lifer", "Play 500 runs.", "clock"],
+	"holds_250": ["Long Haul", "Complete 250 hold notes.", "maps"],
+	"speed_15": ["Overclocked", "Clear a map at 1.5x speed or faster.", "audio"],
+	"hd_fc": ["Ghost Hand", "Full combo a map with Hidden.", "visuals"],
+	"mirror": ["Looking Glass", "Clear a map with Mirror.", "visuals"],
+	"marathon_50k": ["Ultramarathon", "Hit 50,000 notes in total.", "maps"],
+	"genres_10": ["Omnivore", "Clear maps from 10 different genres.", "hub"],
+	"early_bird": ["Early Bird", "Play between 5 and 7 AM.", "clock"],
 }
 
 const BADGE_COLORS := ["#00F0FF", "#FF2A85", "#FFE600", "#2EE59D", "#A54BFF", "#FF8A3D", "#F4F7FF"]
@@ -351,6 +363,18 @@ func _check_achievements(p: Dictionary, run: Dictionary, grade: String, tier: Di
 		"genres_5": p["genres"].size() >= 5,
 		"night_owl": hour < 4,
 		"marathon": int(p["total_hits"]) >= 10000,
+		"insane_clear": not failed and String(run.get("version", "")) == "Insane",
+		"insane_s": not failed and String(run.get("version", "")) == "Insane" and grade in ["SS", "S"],
+		"stars_7": not failed and float(run["stars"]) >= 7.0,
+		"combo_1000": int(p["max_combo_ever"]) >= 1000,
+		"plays_500": int(p["play_count"]) >= 500,
+		"holds_250": int(p["holds_done"]) >= 250,
+		"speed_15": not failed and float(run.get("speed", 1.0)) >= 1.5,
+		"hd_fc": not failed and bool(run.get("hidden", false)) and int(run["misses"]) == 0,
+		"mirror": not failed and bool(run.get("mirror", false)),
+		"marathon_50k": int(p["total_hits"]) >= 50000,
+		"genres_10": p["genres"].size() >= 10,
+		"early_bird": hour >= 5 and hour < 7,
 	}
 	var out: Array = []
 	for id in checks:

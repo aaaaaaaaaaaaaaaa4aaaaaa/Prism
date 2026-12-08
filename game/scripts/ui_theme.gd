@@ -341,8 +341,8 @@ static func cover(seed_text: String, stars: float, size: float) -> ColorRect:
 static func song_cover(song: Dictionary, size: float, radius: int = 12) -> Control:
 	var tex: Texture2D = null
 	var lib = Engine.get_main_loop().root.get_node_or_null("SongLibrary") if Engine.get_main_loop() else null
-	if lib != null:
-		tex = lib.cover_texture(song)
+	if lib != null:   # cards up to 160 px use a small thumbnail instead of the full cover
+		tex = lib.cover_thumb(song, 256) if size <= 160.0 else lib.cover_texture(song)
 	if tex == null:
 		return cover(String(song.get("set_key", song.get("title", ""))), float(song.get("difficulty", 3.0)), size)
 	return texture_cover(tex, Vector2(size, size), radius)

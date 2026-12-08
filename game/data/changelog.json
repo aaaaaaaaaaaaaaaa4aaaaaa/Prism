@@ -1,6 +1,22 @@
 {
   "public": [
     {
+      "version": "Prism Release 5",
+      "date": "2026-12-08",
+      "notes": [
+        "Insane difficulty on every song: up to 1/8-beat streams, slider rhythms, fast 520 ms approach and jump-heavy patterns.",
+        "Extreme tab in the Online Hub: the hardest famous maps (6+ stars), KOCMOC-style. The APK now bundles 40 songs, including extreme ones.",
+        "Smoother cursor: new Cursor Smoothing slider (Controls) glides between touch updates.",
+        "New default hit sound \"Prism\" (layered, punchier click) plus Pop, Kick and Rim styles, a chime for completed holds, and a preview when you pick one.",
+        "Songs end with a fade-out: music fades, the HUD dissolves and results fade in, with no more jump cut.",
+        "More customization: Note Size, Tunnel Speed, Beat Pulse, Camera Follow, Miss Flash and a Judgement Text toggle.",
+        "Faster startup: the song list is cached and notes load only when you play, so big libraries open almost instantly and use far less memory.",
+        "Lighter on memory and GPU: song cards use small cover thumbnails, the menu background renders at half resolution, and a new Render Scale option helps weaker phones.",
+        "SKIP INTRO button on long intros, a one-tap offset fix on the results screen, and a Random button in Maps.",
+        "More of everything: 9 color themes, Insane Ready and Cinematic presets, 3 new note styles (Diamond, Orb, Brackets), 3 new cursors (Square, Diamond, Comet), 12 new achievements and more tips."
+      ]
+    },
+    {
       "version": "Prism Release 4",
       "date": "2026-12-08",
       "notes": [

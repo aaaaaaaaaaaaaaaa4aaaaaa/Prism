@@ -189,6 +189,16 @@ def assign_positions(times: list[float], y_hints: list[int], energy: list[float]
 TECH_PATTERNS = ["micro_spiral", "half_zigzag", "cross_jumps", "snake", "reversal"]
 
 
+def positions_for(spec: tuple, times, rows, energy, bpm, seed: int):
+    """Placement by recipe style: normal flow, tech (off-grid), or insane (jump-heavy)."""
+    style = int(spec[6])
+    if style == 1:
+        return assign_positions_tech(times, rows, energy, bpm, seed=seed)
+    if style == 2:  # treat every phrase as high energy: jumps, zigzags, corners
+        return assign_positions(times, rows, [max(e, 0.9) for e in energy], bpm, seed=seed)
+    return assign_positions(times, rows, energy, bpm, seed=seed)
+
+
 def assign_positions_tech(times: list[float], y_hints: list[int], energy: list[float],
                           bpm: float, seed: int = 0) -> list[tuple[float, float]]:
     """Technical placement: off-grid (half-cell) positions, tight micro spirals,
@@ -430,8 +440,17 @@ def encode_audio(src: Path, ogg_out: Path, wav_out: Path) -> None:
     """96 kbps Vorbis normalised to -14 LUFS, plus a mono analysis wav."""
     import subprocess
 
+    # Fade the last 1.5 s so clips that stop abruptly never end in a hard cut.
+    af = "loudnorm=I=-14:TP=-1.5:LRA=11"
+    try:
+        dur = float(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration",
+                                    "-of", "csv=p=0", str(src)], capture_output=True, text=True).stdout.strip())
+        if dur > 6.0:
+            af += f",afade=t=out:st={dur - 1.5:.3f}:d=1.5"
+    except ValueError:
+        pass
     subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(src), "-vn",
-                    "-af", "loudnorm=I=-14:TP=-1.5:LRA=11", "-ar", "44100", "-ac", "2",
+                    "-af", af, "-ar", "44100", "-ac", "2",
                     "-c:a", "libvorbis", "-b:a", "96k", str(ogg_out)], check=True)
     subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(ogg_out), "-ac", "1",
                     "-ar", str(ANALYSIS_SR), str(wav_out)], check=True)
@@ -578,10 +597,7 @@ def main(argv: list[str] | None = None) -> int:
                     rows, energy = hints_for(feat, times)
                     if orow:  # blend the mapper's vertical placement with the spectrum
                         rows = [orow.get(round(t, 3), r) if (k % 3 == 0) else r for k, (t, r) in enumerate(zip(times, rows))]
-                    if spec[6]:
-                        positions = assign_positions_tech(times, rows, energy, bpm, seed=n * 10 + d_i + 7)
-                    else:
-                        positions = assign_positions(times, rows, energy, bpm, seed=n * 10 + d_i + 7)
+                    positions = positions_for(spec, times, rows, energy, bpm, seed=n * 10 + d_i + 7)
                     data = build_map(title, artist, bpm, times, positions, feat["duration"], preview,
                                      spec[5], item.get("source"), version=name,
                                      creator=item.get("creator") or "Prism Auto-Mapper", set_key=set_key,

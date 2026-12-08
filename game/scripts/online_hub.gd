@@ -63,6 +63,7 @@ var _thumb_free: Array[HTTPRequest] = []
 var catalog_path := CATALOG_PATH   # tests point this at a sample catalog
 var _catalog: Array = []
 var _popular: Array = []    # most-played songs, in rank order (catalog "popular")
+var _extreme: Array = []    # famous 6+ star maps, in rank order (catalog "extreme")
 var _known := {}            # set id -> set dict (catalog + search results)
 var _mode := "popular"      # "popular" (top songs), "library" (~500-song catalog) or "search" (live)
 var _genre_filter: Array = []
@@ -113,17 +114,19 @@ func _load_catalog() -> void:
 			"genre": str(e.get("g", ""))}
 		_catalog.append(s)
 		_known[s["id"]] = s
-	for e in parsed.get("popular", []):
-		var id := int(e["id"])
-		var s: Dictionary = _known.get(id, {})
-		if s.is_empty():
-			s = {"id": id, "title": str(e.get("t", "")), "artist": str(e.get("a", "")),
-				"creator": str(e.get("c", "")), "status": str(e.get("s", "")), "bpm": float(e.get("bpm", 0)),
-				"length": float(e.get("len", 0)), "stars": float(e.get("st", 0)), "plays": int(e.get("p", 0)),
-				"genre": str(e.get("g", "Popular"))}
-			_known[id] = s
-		s["rank"] = int(e.get("r", _popular.size() + 1))
-		_popular.append(s)
+	for list_key in ["popular", "extreme"]:
+		var dest: Array = _popular if list_key == "popular" else _extreme
+		for e in parsed.get(list_key, []):
+			var id := int(e["id"])
+			var s: Dictionary = _known.get(id, {})
+			if s.is_empty():
+				s = {"id": id, "title": str(e.get("t", "")), "artist": str(e.get("a", "")),
+					"creator": str(e.get("c", "")), "status": str(e.get("s", "")), "bpm": float(e.get("bpm", 0)),
+					"length": float(e.get("len", 0)), "stars": float(e.get("st", 0)), "plays": int(e.get("p", 0)),
+					"genre": str(e.get("g", list_key.capitalize()))}
+				_known[id] = s
+			s["rank_" + list_key] = int(e.get("r", dest.size() + 1))
+			dest.append(s)
 
 
 func _build() -> void:
@@ -165,10 +168,12 @@ func _build() -> void:
 	modes.add_theme_constant_override("separation", 8)
 	v.add_child(modes)
 	var mgroup := ButtonGroup.new()
-	for m in [["popular", "POPULAR  ·  TOP %d" % _popular.size()], ["library", "LIBRARY  ·  %d songs" % _catalog.size()], ["search", "SEARCH ONLINE"]]:
-		if m[0] == "popular" and _popular.is_empty():
+	for m in [["popular", "POPULAR  ·  TOP %d" % _popular.size()], ["extreme", "EXTREME  ·  6+ STARS"],
+			["library", "LIBRARY  ·  %d songs" % _catalog.size()], ["search", "SEARCH ONLINE"]]:
+		if (m[0] == "popular" and _popular.is_empty()) or (m[0] == "extreme" and _extreme.is_empty()):
 			continue
-		var mc := UI.chip(m[1], _mode == m[0], P.GOLD if m[0] == "popular" else P.CYAN, 15)
+		var accent: Color = P.GOLD if m[0] == "popular" else (P.CRIMSON if m[0] == "extreme" else P.CYAN)
+		var mc := UI.chip(m[1], _mode == m[0], accent, 15)
 		mc.button_group = mgroup
 		mc.disabled = m[0] == "library" and _catalog.is_empty()
 		var key: String = m[0]
@@ -199,7 +204,7 @@ func _build() -> void:
 		var gs: Array = g[2]
 		b.pressed.connect(func() -> void:
 			_genre_filter = gs
-			if _mode == "popular":   # genres live in the Library: jump there
+			if _ranked_mode():   # genres live in the Library: jump there
 				_mode = "library"
 				for mc in _mode_chips:
 					(mc as Button).set_pressed_no_signal(mc.get_meta("mode", "") == "library")
@@ -231,7 +236,7 @@ func _start_search(q: String) -> void:
 	_results.clear()
 	_shown = PAGE_SIZE
 	_update_bulk_label()
-	if _mode == "library" or _mode == "popular":
+	if _mode in ["library", "popular", "extreme"]:
 		_filter_catalog()
 		return
 	_render()
@@ -241,9 +246,9 @@ func _start_search(q: String) -> void:
 ## Library mode: filter the bundled catalog locally (no network needed to browse).
 func _filter_catalog() -> void:
 	var q := _query.to_lower()
-	var popular := _mode == "popular"
+	var popular := _ranked_mode()
 	var fast := _fast_chip.button_pressed and not popular
-	for s in (_popular if popular else _catalog):
+	for s in _ranked_list() if popular else _catalog:
 		if not popular and not _genre_filter.is_empty() and not (s["genre"] in _genre_filter):
 			continue
 		if fast and float(s["bpm"]) < 140.0:
@@ -253,10 +258,13 @@ func _filter_catalog() -> void:
 		_results.append(s)
 	if popular:
 		var have := 0
-		for s in _popular:
+		for s in _ranked_list():
 			if _installed(s):
 				have += 1
-		_status.text = "The %d most-played rhythm game songs on osu!, ranked by plays. You have %d. Download all queues the rest." % [_popular.size(), have]
+		if _mode == "extreme":
+			_status.text = "%d of the hardest famous maps (6+ stars on osu!), most played first. Try their Insane difficulty. You have %d." % [_extreme.size(), have]
+		else:
+			_status.text = "The %d most-played rhythm game songs on osu!, ranked by plays. You have %d. Download all queues the rest." % [_popular.size(), have]
 	else:
 		_status.text = "%d songs in the library%s. Tap DOWNLOAD to install one, or queue 10 at a time." % [
 			_results.size(), "" if _genre_filter.is_empty() else " (" + ", ".join(_genre_filter) + ")"]
@@ -352,7 +360,7 @@ func _render() -> void:
 	for c in _grid.get_children():
 		c.queue_free()
 	_cards.clear()
-	var fast := _fast_chip.button_pressed and _mode != "popular"
+	var fast := _fast_chip.button_pressed and not _ranked_mode()
 	var shown := 0
 	var hidden_more := false
 	for s in _results:
@@ -445,7 +453,8 @@ func _result_card(s: Dictionary) -> Control:
 	v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	v.add_theme_constant_override("separation", -1)
 	h.add_child(v)
-	var t := UI.label(("#%d  " % int(s["rank"]) if _mode == "popular" and s.has("rank") else "") + String(s["title"]), 19, P.ICE)
+	var rank_key := "rank_" + _mode
+	var t := UI.label(("#%d  " % int(s[rank_key]) if s.has(rank_key) else "") + String(s["title"]), 19, P.ICE)
 	t.clip_text = true
 	t.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	v.add_child(t)
@@ -625,16 +634,25 @@ func _fail_download(reason: String) -> void:
 
 
 ## Queue the next 10 songs in the current list that are not installed or queued yet.
+## Popular and Extreme are fixed, ranked lists (no genre/BPM filters, Download all).
+func _ranked_mode() -> bool:
+	return _mode == "popular" or _mode == "extreme"
+
+
+func _ranked_list() -> Array:
+	return _extreme if _mode == "extreme" else _popular
+
+
 func _update_bulk_label() -> void:
 	if _bulk_btn == null:
 		return
 	for c in _bulk_btn.find_children("*", "Label", true, false):
-		(c as Label).text = "Download all" if _mode == "popular" else "Download next 10"
+		(c as Label).text = "Download all" if _ranked_mode() else "Download next 10"
 
 
 func _bulk_download() -> void:
 	var added := 0
-	var limit := 100000 if _mode == "popular" else 10
+	var limit := 100000 if _ranked_mode() else 10
 	for s in _results:
 		if added >= limit:
 			break

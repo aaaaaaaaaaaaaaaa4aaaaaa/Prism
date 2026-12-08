@@ -22,6 +22,8 @@ var camera: Camera3D
 var env: Environment
 var tunnel: MeshInstance3D
 var tunnel_mat: ShaderMaterial
+var _beat_pulse_amt := 1.0
+var _follow := 0.14
 var grid_mat: ShaderMaterial
 var backdrop_mat: ShaderMaterial
 var cursor_mesh: MeshInstance3D
@@ -318,6 +320,12 @@ func _apply_skin() -> void:
 		cursor_mesh.material_override = _cursor_material
 	var sc := float(Settings.get_value("skin/cursor_scale"))
 	cursor_mesh.scale = Vector3(sc, sc, 1.0)
+	var ns := NOTE_SIZE * clampf(float(Settings.get_value("skin/note_size")), 0.4, 1.6)
+	_note_quad.size = Vector2(ns, ns)
+	_hold_box.size = Vector3(ns, ns, 1.0)
+	tunnel_mat.set_shader_parameter("scroll_speed", 1.4 * float(Settings.get_value("visuals/tunnel_speed")))
+	_beat_pulse_amt = float(Settings.get_value("visuals/beat_pulse"))
+	_follow = 0.14 * float(Settings.get_value("display/camera_follow"))
 	# Trail
 	trail.visible = bool(Settings.get_value("display/cursor_trail"))
 	trail.lifetime = float(Settings.get_value("skin/trail_length"))
@@ -333,7 +341,7 @@ func set_cursor(v: Vector2, delta: float) -> void:
 	cursor_mesh.position = Vector3(v.x, v.y, 0.03)
 	trail.push_point(Vector3(v.x, v.y, 0.02), delta)
 	grid_mat.set_shader_parameter("cursor", v)
-	var target := Vector3(v.x * 0.14, v.y * 0.14, CAMERA_Z)
+	var target := Vector3(v.x * _follow, v.y * _follow, CAMERA_Z)
 	camera.position = camera.position.lerp(target, 1.0 - exp(-delta * 8.0))
 
 
@@ -437,7 +445,7 @@ func update_fx(delta: float, t: float, bpm: float) -> void:
 	grid_mat.set_shader_parameter("miss_flash", _miss_flash)
 	var beat_pulse := 0.0
 	if t > 0.0:
-		beat_pulse = pow(1.0 - fposmod(t * bpm / 60.0, 1.0), 4.0)
+		beat_pulse = pow(1.0 - fposmod(t * bpm / 60.0, 1.0), 4.0) * _beat_pulse_amt
 	var glow := float(Settings.get_value("display/glow"))
 	tunnel_mat.set_shader_parameter("pulse", clampf(beat_pulse * 0.55 + _hit_pulse * 0.5, 0.0, 1.0))
 	tunnel_mat.set_shader_parameter("intensity", (0.3 + beat_pulse * 0.12) * clampf(0.4 + glow * 0.6, 0.2, 1.6))

@@ -20,7 +20,7 @@ on:
       song_limit:
         description: "Maximum number of songs to download"
         required: false
-        default: "30"
+        default: "40"
         type: string
       min_bpm:
         description: "Skip songs slower than this BPM"
@@ -110,8 +110,8 @@ jobs:
         timeout-minutes: 30
         env:
           SONG_GENRES: ${{ github.event.inputs.song_genres || '' }}
-          SONG_QUERY: ${{ github.event.inputs.song_query || '' }}
-          SONG_LIMIT: ${{ github.event.inputs.song_limit || '30' }}
+          SONG_QUERY: ${{ github.event.inputs.song_query || 'kocmoc,galaxy collapse,the big black,freedom dive,blue zenith' }}
+          SONG_LIMIT: ${{ github.event.inputs.song_limit || '40' }}
           MIN_BPM: ${{ github.event.inputs.min_bpm || '140' }}
           MAX_BPM: ${{ github.event.inputs.max_bpm || '300' }}
         run: |
@@ -127,9 +127,9 @@ jobs:
           MIN_BPM: ${{ github.event.inputs.min_bpm || '140' }}
           MAX_BPM: ${{ github.event.inputs.max_bpm || '300' }}
         run: |
-          python tools/fetch_songs.py --catalog 500 --popular 150 --limit 0 --min-bpm "$MIN_BPM" --max-bpm "$MAX_BPM" \
+          python tools/fetch_songs.py --catalog 500 --popular 150 --extreme 100 --limit 0 --min-bpm "$MIN_BPM" --max-bpm "$MAX_BPM" \
             --catalog-out game/data/catalog.json
-          python -c "import json; c=json.load(open('game/data/catalog.json')); print(len(c['songs']), 'songs in catalog,', len(c.get('popular', [])), 'popular'); [print('  #%d %s - %s (%d plays)' % (p['r'], p['a'], p['t'], p['p'])) for p in c.get('popular', [])[:25]]"
+          python -c "import json; c=json.load(open('game/data/catalog.json')); print(len(c['songs']), 'songs in catalog,', len(c.get('popular', [])), 'popular,', len(c.get('extreme', [])), 'extreme'); [print('  X#%d %s - %s (%.2f stars)' % (p['r'], p['a'], p['t'], p['st'])) for p in c.get('extreme', [])[:15]]; [print('  #%d %s - %s (%d plays)' % (p['r'], p['a'], p['t'], p['p'])) for p in c.get('popular', [])[:25]]"
 
       - name: Generate beatmaps + covers (osu! timing or librosa, -14 LUFS)
         continue-on-error: true

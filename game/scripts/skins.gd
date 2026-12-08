@@ -8,6 +8,7 @@ const IMAGE_EXTS := ["png", "jpg", "jpeg", "webp"]
 const MAX_SIZE := {"cursors": 256, "notes": 256, "backgrounds": 1920}
 
 static var _cache := {}
+static var _thumbs := {}
 
 
 static func dir_for(kind: String) -> String:
@@ -71,4 +72,36 @@ static func texture(path: String) -> Texture2D:
 			tex = ImageTexture.create_from_image(img)
 	if tex != null:
 		_cache[path] = tex
+	return tex
+
+
+## Small square thumbnail (center-cropped) for list cards. Keeps only the small
+## copy in memory instead of the full 512 px cover for every card.
+static func thumbnail(path: String, px: int = 128) -> Texture2D:
+	if path == "":
+		return null
+	var key := "%s@%d" % [path, px]
+	if _thumbs.has(key):
+		return _thumbs[key]
+	var img: Image = null
+	if _cache.has(path):
+		img = (_cache[path] as Texture2D).get_image()
+	elif path.begins_with("res://"):
+		if ResourceLoader.exists(path):
+			var t := load(path) as Texture2D
+			if t != null:
+				img = t.get_image()
+	elif FileAccess.file_exists(path):
+		img = Image.load_from_file(path)
+	if img == null or img.is_empty():
+		return null
+	if img.is_compressed():
+		img.decompress()
+	var scale := float(px) / float(mini(img.get_width(), img.get_height()))
+	if scale < 1.0:
+		img.resize(maxi(px, roundi(img.get_width() * scale)), maxi(px, roundi(img.get_height() * scale)), Image.INTERPOLATE_LANCZOS)
+	var side := mini(img.get_width(), img.get_height())
+	img = img.get_region(Rect2i((img.get_width() - side) / 2, (img.get_height() - side) / 2, side, side))
+	var tex := ImageTexture.create_from_image(img)
+	_thumbs[key] = tex
 	return tex

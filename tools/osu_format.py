@@ -128,14 +128,16 @@ def object_rows(osu: dict) -> list[int]:
 
 
 # Difficulty recipes shared with game/scripts/map_builder.gd:
-# (name, min gap in beats, min gap seconds, max notes/s, hold min beats (0 = no holds), approach ms, tech,
-#  hold min seconds)
+# (name, min gap in beats, min gap seconds, max notes/s, hold min beats (0 = no holds), approach ms,
+#  style (0 normal, 1 tech: off-grid + slider rhythm, 2 insane: dense + jumps), hold min seconds)
 DIFFICULTIES = [
-    ("Easy", 1.0, 0.42, 3, 0.75, 950, False, 0.35),
-    ("Medium", 0.5, 0.22, 4, 0.75, 820, False, 0.35),
-    ("Hard", 0.25, 0.11, 8, 1.0, 700, False, 0.4),
-    ("Tech", 0.25, 0.10, 10, 1.5, 650, True, 0.5),
+    ("Easy", 1.0, 0.42, 3, 0.75, 950, 0, 0.35),
+    ("Medium", 0.5, 0.22, 4, 0.75, 820, 0, 0.35),
+    ("Hard", 0.25, 0.11, 8, 1.0, 700, 0, 0.4),
+    ("Tech", 0.25, 0.10, 10, 1.5, 650, 1, 0.5),
+    ("Insane", 0.125, 0.065, 14, 1.0, 520, 2, 0.4),
 ]
+STYLE_NORMAL, STYLE_TECH, STYLE_INSANE = 0, 1, 2
 
 
 def build_events(osu: dict, bpm: float, spec: tuple) -> list[tuple[float, float]]:

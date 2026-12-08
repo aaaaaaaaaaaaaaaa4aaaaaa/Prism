@@ -1,4 +1,5 @@
-// Cursor skins: 0 Prism Orb, 1 Soft Glow, 2 Crisp Dot (@2x), 3 Star, 4 Ring, 5 Crosshair. Custom images use cursor_image.gdshader.
+// Cursor skins: 0 Prism Orb, 1 Soft Glow, 2 Crisp Dot (@2x), 3 Star, 4 Ring, 5 Crosshair,
+// 6 Square, 7 Diamond, 8 Comet. Custom images use cursor_image.gdshader.
 shader_type spatial;
 render_mode unshaded, cull_disabled, depth_draw_never, depth_test_disabled, blend_add;
 
@@ -30,6 +31,16 @@ void fragment() {
 		vec2 a = abs(p) * 2.0;
 		float bars = smoothstep(0.05, 0.0, min(a.x, a.y)) * step(0.2, max(a.x, a.y)) * step(max(a.x, a.y), 0.8);
 		col = core_color.rgb * bars * 1.3 + rim_color.rgb * smoothstep(0.07, 0.0, r) * 1.2;
+	} else if (style == 6) {   // square outline + dot
+		vec2 a = abs(p) * 2.0;
+		float sq = smoothstep(0.06, 0.0, abs(max(a.x, a.y) - 0.5));
+		col = core_color.rgb * sq * 1.3 + rim_color.rgb * smoothstep(0.12, 0.05, r) * 1.2;
+	} else if (style == 7) {   // filled diamond with rim glow
+		float dm = (abs(p.x) + abs(p.y)) * 2.0;
+		col = mix(core_color.rgb, vec3(1.0), 0.3) * smoothstep(0.5, 0.44, dm) * 1.2 + rim_color.rgb * exp(-dm * 3.0) * 0.5;
+	} else if (style == 8) {   // comet: hot core, wide halo
+		col = mix(core_color.rgb, vec3(1.0), 0.6) * smoothstep(0.22, 0.1, r) * 1.4 + core_color.rgb * exp(-r * 2.2) * 0.8
+			+ rim_color.rgb * exp(-r * 1.4) * 0.35;
 	} else {                   // prism orb
 		float core = smoothstep(0.42, 0.3, r);
 		float rim = smoothstep(0.12, 0.0, abs(r - 0.52));

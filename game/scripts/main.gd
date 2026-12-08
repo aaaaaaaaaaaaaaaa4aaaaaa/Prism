@@ -43,6 +43,14 @@ const TIPS := [
 	"Tip: presets in Settings switch your whole setup in one tap.",
 	"Tip: the Online Hub Library has hundreds of songs across 14 genres.",
 	"Tip: Hidden (HD) fades notes early for +6% PP.",
+	"Tip: Insane is the hardest difficulty. Find KOCMOC-tier maps in the Hub's Extreme tab.",
+	"Tip: Cursor Smoothing in Controls makes the cursor glide. Lower it for raw speed.",
+	"Tip: the results screen can fix your audio offset in one tap.",
+	"Tip: long intro? Tap SKIP INTRO to jump to two seconds before the first note.",
+	"Tip: Color Themes in Settings > Presets restyle notes, cursor and grid at once.",
+	"Tip: Render Scale in Visuals keeps weaker phones smooth and cool.",
+	"Tip: the Random button in Maps picks a song from the current list.",
+	"Tip: drop your own audio in the repo's songs/ folder and the next build maps it.",
 ]
 var _last_mods: Dictionary = {}
 
@@ -198,6 +206,7 @@ func _build_background() -> void:
 	bg_container = SubViewportContainer.new()
 	bg_container.set_anchors_preset(Control.PRESET_FULL_RECT)
 	bg_container.stretch = true
+	bg_container.stretch_shrink = 2   # the dimmed menu tunnel renders at half resolution
 	bg_container.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	layer.add_child(bg_container)
 	bg_viewport = SubViewport.new()
@@ -293,6 +302,9 @@ func close_settings() -> void:
 func start_game(song: Dictionary, mods: Dictionary) -> void:
 	if song.is_empty():
 		return
+	SongLibrary.ensure_notes(song)   # notes are loaded only when a map is played
+	if not _last_song.is_empty() and not is_same(_last_song, song):
+		SongLibrary.drop_notes(_last_song)
 	_last_song = song
 	_last_mods = mods
 	close_settings()

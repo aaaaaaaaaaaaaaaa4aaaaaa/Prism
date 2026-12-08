@@ -337,7 +337,9 @@ const PRESET_INFO := {
 	"Direct Touch Casual": "Tap the grid, wide windows, No Fail, casual.",
 	"Minimal": "No tunnel or layers, thin notes, dimmed cover only.",
 	"Max Visuals": "Every effect on: rays, nebula, strong glow, long trail.",
-	"Battery Saver": "60 FPS, no glow, no tunnel or backdrop layers.",
+	"Battery Saver": "60 FPS, 70% render scale, no glow or backdrop layers.",
+	"Insane Ready": "Clean reads for hard maps: smaller notes, calm camera, no judgement text.",
+	"Cinematic": "Fast tunnel, big beat pulse, swaying camera, stars + aurora.",
 }
 
 
@@ -375,6 +377,20 @@ func _presets_row() -> Control:
 			Settings.apply_preset(pn)
 			UI.toast(self, "Preset applied: %s" % pn))
 		grid.add_child(b)
+	v.add_child(UI.label("Color themes", 16, P.ICE))
+	var themes := HFlowContainer.new()
+	themes.add_theme_constant_override("h_separation", 8)
+	themes.add_theme_constant_override("v_separation", 8)
+	v.add_child(themes)
+	for theme_name in Settings.COLOR_THEMES:
+		var cols: Array = Settings.COLOR_THEMES[theme_name]
+		var tb := UI.chip(theme_name, false, Color(cols[0]), 15)
+		tb.toggle_mode = false
+		var tn: String = theme_name
+		tb.pressed.connect(func() -> void:
+			Settings.apply_theme(tn)
+			UI.toast(self, "Theme applied: %s" % tn))
+		themes.add_child(tb)
 	v.add_child(UI.label("Your presets", 16, P.ICE))
 	var mine := Settings.user_presets()
 	if mine.is_empty():
@@ -447,6 +463,17 @@ func _style_swatch(b: Button, on: bool) -> void:
 
 
 func _on_setting_changed(key: String, value: Variant) -> void:
+	if key == "audio/hit_sound":   # let the player hear the style they just picked
+		var preview := AudioStreamPlayer.new()
+		preview.stream = Sfx.hit_sound_style(int(value))
+		preview.volume_db = Settings.sfx_db()
+		add_child(preview)
+		if preview.stream != null:
+			preview.play()
+		preview.finished.connect(preview.queue_free)
+		get_tree().create_timer(1.0).timeout.connect(func() -> void:
+			if is_instance_valid(preview):
+				preview.queue_free())
 	if key == "controls/use_map_approach" and _widgets.has("controls/approach_ms"):
 		(_widgets["controls/approach_ms"][0] as HSlider).editable = not bool(value)
 	# Keep widgets in sync when something else changes a value (reset, calibrator).

@@ -291,15 +291,15 @@ def main() -> None:
     fake_osu = {"objects": objects}
 
     from covers import procedural_cover
-    from generate_maps import assign_positions_tech
+    from generate_maps import positions_for
     from osu_format import DIFFICULTIES, build_events
     (OUT / "cover.jpg").write_bytes(procedural_cover("prism drive starter"))
     meta = dict(source="Bundled", creator="Prism", set_key="starter_track")
     folders = {"Medium": OUT}
-    for f in ("starter_track_easy", "starter_track_hard", "starter_track_tech"):
+    for f in ("starter_track_easy", "starter_track_hard", "starter_track_tech", "starter_track_insane"):
         (OUT.parent / f).mkdir(parents=True, exist_ok=True)
     folders.update({"Easy": OUT.parent / "starter_track_easy", "Hard": OUT.parent / "starter_track_hard",
-                    "Tech": OUT.parent / "starter_track_tech"})
+                    "Tech": OUT.parent / "starter_track_tech", "Insane": OUT.parent / "starter_track_insane"})
     for d_i, spec in enumerate(DIFFICULTIES):
         name = spec[0]
         evs = build_events(fake_osu, BPM, spec)
@@ -307,8 +307,7 @@ def main() -> None:
         holds = [e[1] for e in evs]
         rows = [row_of.get(round(t, 3), 1) for t in times]
         energy = [energy_of.get(round(t, 3), 0.8) for t in times]
-        fn = assign_positions_tech if spec[6] else assign_positions
-        positions = fn(times, rows, energy, BPM, seed=2026 + d_i)
+        positions = positions_for(spec, times, rows, energy, BPM, seed=2026 + d_i)
         data = build_map("Prism Drive", "Prism Synth Unit", BPM, times, positions, TOTAL,
                          preview_s=t0(12), approach_ms=spec[5], version=name, holds=holds, **meta)
         data["genre"] = "Electronic"
