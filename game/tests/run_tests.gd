@@ -194,6 +194,23 @@ func test_settings() -> void:
 	s.free()
 	s2.free()
 	DirAccess.remove_absolute(path)
+	# Old saves (before settings rev 2) had the joystick on the left: moved right once.
+	var old := ConfigFile.new()
+	old.set_value("controls", "joy_side", 0)
+	old.save(path)
+	var s3 = SettingsScript.new()
+	s3.path = path
+	s3.load_settings()
+	check(int(s3.get_value("controls/joy_side")) == 1, "old saves move the joystick to the right")
+	s3.set_value("controls/joy_side", 0)
+	s3.save_settings()
+	var s4 = SettingsScript.new()
+	s4.path = path
+	s4.load_settings()
+	check(int(s4.get_value("controls/joy_side")) == 0, "a later choice of Left is kept")
+	s3.free()
+	s4.free()
+	DirAccess.remove_absolute(path)
 
 
 # ------------------------------------------------------------------ osu conversion
@@ -330,6 +347,20 @@ func test_joystick() -> void:
 	check(mid_curve < mid_lin, "curve > 1 gives finer control near the centre")
 	var d: Vector2 = Joystick.shape(Vector2(0.6, -0.6), 0.1, 1.3)
 	check(d.normalized().is_equal_approx(Vector2(0.6, -0.6).normalized()), "direction preserved")
+	var stick = Joystick.new()
+	stick.size = Vector2(1280, 720)
+	stick.radius = 100.0
+	stick.deadzone = 0.0
+	stick.curve = 1.0
+	stick.floating = true
+	stick.press(0, Vector2(900, 400))
+	stick.move(Vector2(900, 300))          # thumb pushed up the screen
+	check(stick.value.y > 0.9 and absf(stick.value.x) < 0.01, "pushing the stick up aims up (not inverted)")
+	stick.move(Vector2(1000, 400))         # thumb pushed right
+	check(stick.value.x > 0.9 and absf(stick.value.y) < 0.01, "pushing the stick right aims right")
+	stick.side = 1
+	check(stick.owns(Vector2(1000, 400)) and not stick.owns(Vector2(200, 400)), "right-side stick owns the right half")
+	stick.free()
 
 
 func test_schema() -> void:
