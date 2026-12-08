@@ -36,7 +36,8 @@ const DEFAULTS := {
 	"controls/hit_window_ms": 130,
 	"controls/hitbox": 0.12,
 	"controls/haptics": true,
-	"controls/joy_side": 0,
+	"controls/joy_side": 1,
+	"meta/settings_rev": 2,
 	"controls/joy_radius": 120,
 	"controls/joy_deadzone": 0.08,
 	"controls/joy_curve": 1.3,
@@ -210,6 +211,11 @@ func load_settings() -> void:
 			var parts: PackedStringArray = String(key).split("/")
 			if cfg.has_section_key(parts[0], parts[1]):
 				values[key] = _coerce(key, cfg.get_value(parts[0], parts[1]))
+		# Rev 2: the side joystick moved to the right by default (most players aim
+		# with the right thumb), so older saves that still had Left move over once.
+		if int(cfg.get_value("meta", "settings_rev", 1)) < 2:
+			values["controls/joy_side"] = 1
+	values["meta/settings_rev"] = DEFAULTS["meta/settings_rev"]
 	apply_all()
 
 

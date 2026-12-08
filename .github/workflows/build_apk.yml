@@ -32,6 +32,25 @@ on:
         required: false
         default: "300"
         type: string
+  # The private Prism-Dev repo calls this same workflow to build the dev APK
+  # ("Prism Dev", com.prism.rhythm.dev) from this repo's code, and publishes it there.
+  workflow_call:
+    inputs:
+      flavor:
+        description: "release (Prism.apk) or dev (PrismDev.apk with autoplay + dev tools)"
+        required: false
+        default: "release"
+        type: string
+      source_repo:
+        description: "Repository holding the game code (blank = the calling repository)"
+        required: false
+        default: ""
+        type: string
+      source_ref:
+        description: "Branch, tag or commit of source_repo to build (blank = default branch)"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: write
@@ -44,7 +63,8 @@ env:
   GODOT_VERSION: "4.3"
   GODOT_RELEASE: "4.3-stable"
   TEMPLATE_DIR_NAME: "4.3.stable"
-  APK_NAME: "Prism.apk"
+  FLAVOR: ${{ inputs.flavor || 'release' }}
+  APK_NAME: ${{ inputs.flavor == 'dev' && 'PrismDev.apk' || 'Prism.apk' }}
   ANDROID_BUILD_TOOLS: "34.0.0"
   ANDROID_PLATFORM: "android-34"
 
@@ -57,6 +77,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.source_repo || github.repository }}
+          ref: ${{ inputs.source_ref || '' }}
 
       # ------------------------------------------------------------------ beatmaps
       - name: Set up Python
@@ -125,6 +148,27 @@ jobs:
           test -f game/beatmaps/starter_track/map.json
           test -f game/beatmaps/starter_track/audio.ogg
           du -sh game/beatmaps
+
+      - name: Write build info (commit, run, flavor) for the in-app About / Developer panel
+        run: |
+          python - <<EOF
+          import json, subprocess
+          sha = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+          info = {"commit": sha, "run": "${{ github.run_number }}", "flavor": "${FLAVOR}"}
+          json.dump(info, open("game/data/build_info.json", "w"))
+          print(info)
+          EOF
+          echo "SOURCE_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+
+      - name: Dev flavor (separate app id, "Prism Dev" name, dev feature tag, DEV icon)
+        if: env.FLAVOR == 'dev'
+        run: |
+          sed -i 's/^package\/unique_name=.*/package\/unique_name="com.prism.rhythm.dev"/' game/export_presets.cfg
+          sed -i 's/^package\/name=.*/package\/name="Prism Dev"/' game/export_presets.cfg
+          sed -i 's/^custom_features=.*/custom_features="dev"/' game/export_presets.cfg
+          sed -i 's/^export_path=.*/export_path="..\/build\/PrismDev.apk"/' game/export_presets.cfg
+          python tools/make_dev_icons.py game/icons
+          grep -E '^(custom_features|package/unique_name|package/name)=' game/export_presets.cfg
 
       # ------------------------------------------------------------------ toolchain
       - name: Set up Java 17
@@ -269,18 +313,18 @@ jobs:
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Prism-apk
+          name: ${{ env.FLAVOR == 'dev' && 'PrismDev-apk' || 'Prism-apk' }}
           path: build/${{ env.APK_NAME }}
           if-no-files-found: error
 
       - name: Move the "latest" tag to this commit
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && env.FLAVOR != 'dev'
         run: |
           git tag -f latest "${GITHUB_SHA}"
           git push -f origin refs/tags/latest
 
       - name: Publish GitHub Release (tag "latest")
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && env.FLAVOR != 'dev'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
@@ -290,6 +334,22 @@ jobs:
 
             Commit: ${{ github.sha }}
             Build: #${{ github.run_number }}
+          files: build/${{ env.APK_NAME }}
+          make_latest: true
+          prerelease: false
+          overwrite_files: true
+
+      - name: Publish private dev release (in the calling Prism-Dev repo)
+        if: github.event_name != 'pull_request' && env.FLAVOR == 'dev'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: Prism Dev — build ${{ github.run_number }}
+          body: |
+            Private dev build: the same game as Prism.apk plus dev tools (autoplay, clean HUD, start point, FPS overlay, unlock all achievements).
+            It installs next to the normal game as a separate app, "Prism Dev" (com.prism.rhythm.dev).
+
+            Source commit: ${{ env.SOURCE_SHA }}
           files: build/${{ env.APK_NAME }}
           make_latest: true
           prerelease: false

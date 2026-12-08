@@ -1,3 +1,7 @@
 build/
 __pycache__/
 *.pyc
+game/data/build_info.json
+# Godot import caches (CI re-imports)
+*.import
+game/.godot/

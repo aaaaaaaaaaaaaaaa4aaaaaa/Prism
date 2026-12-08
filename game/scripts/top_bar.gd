@@ -59,6 +59,19 @@ func _ready() -> void:
 				shell.go(key))
 		row.add_child(b)
 		_nav[key] = b
+	if preload("res://scripts/dev.gd").enabled():
+		var dev := UI.label("DEV", 14, P.VOID)
+		dev.tooltip_text = "Prism Dev build"
+		var pc := PanelContainer.new()
+		var dsb := UI.flat_box(P.GOLD, 10)
+		dsb.content_margin_left = 10
+		dsb.content_margin_right = 10
+		dsb.content_margin_top = 2
+		dsb.content_margin_bottom = 2
+		pc.add_theme_stylebox_override("panel", dsb)
+		pc.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		pc.add_child(dev)
+		row.add_child(pc)
 	var clock_box := HBoxContainer.new()
 	clock_box.add_theme_constant_override("separation", 6)
 	clock_box.custom_minimum_size = Vector2(92, 0)

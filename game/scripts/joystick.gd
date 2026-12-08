@@ -15,7 +15,7 @@ var active := false
 var touch_index := -1
 var origin := Vector2.ZERO
 var thumb := Vector2.ZERO
-## Shaped output, length 0..1 (after deadzone + curve).
+## Shaped output, length 0..1 (after deadzone + curve), y up (grid space).
 var value := Vector2.ZERO
 
 
@@ -58,7 +58,8 @@ func move(pos: Vector2) -> void:
 		if floating:  # drag the base along so the thumb never "sticks"
 			origin = pos - d
 	thumb = origin + d
-	value = shape(d / radius, deadzone, curve)
+	# Screen y grows downward but the grid's y grows upward: push up = aim up.
+	value = shape(Vector2(d.x, -d.y) / radius, deadzone, curve)
 	queue_redraw()
 
 
