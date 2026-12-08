@@ -9,6 +9,32 @@ const Rank = preload("res://scripts/RankCalculator.gd")
 const PATH := "user://profiles.json"
 const HISTORY_LEN := 25
 const TOP_RUNS_PER_MAP := 5
+## Achievement definitions: id -> [name, description, icon]
+const ACHIEVEMENTS := {
+	"first_clear": ["First Light", "Clear any map.", "play"],
+	"full_combo": ["Full Combo", "Finish a map without a single miss.", "check"],
+	"ss": ["Flawless", "Get an SS rank.", "star"],
+	"s_x10": ["Sharp Shooter", "Earn 10 S-or-better ranks.", "star"],
+	"combo_100": ["Centurion", "Reach a 100 combo.", "trophy"],
+	"combo_500": ["Unbroken", "Reach a 500 combo.", "trophy"],
+	"plays_10": ["Warming Up", "Play 10 runs.", "clock"],
+	"plays_50": ["Regular", "Play 50 runs.", "clock"],
+	"plays_200": ["Devoted", "Play 200 runs.", "clock"],
+	"tech_clear": ["Technician", "Clear a Tech difficulty.", "controls"],
+	"holds_50": ["Sustain", "Complete 50 hold notes.", "maps"],
+	"speed_up": ["Nightcore Mode", "Clear a map at 1.25x speed or faster.", "audio"],
+	"hidden": ["Out of Sight", "Clear a map with Hidden.", "visuals"],
+	"stars_6": ["Star Chaser", "Clear a 6-star map.", "star"],
+	"stars_8": ["Supernova", "Clear an 8-star map.", "star"],
+	"tier_gold": ["Gold Standard", "Reach the Gold tier.", "trophy"],
+	"tier_diamond": ["Diamond Hands", "Reach the Diamond tier.", "trophy"],
+	"tier_prism": ["Prismatic", "Reach the Prism tier.", "prism"],
+	"genres_5": ["Genre Hopper", "Clear maps from 5 different genres.", "hub"],
+	"night_owl": ["Night Owl", "Play between midnight and 4 AM.", "clock"],
+	"collector": ["Collector", "Download a song from the Online Hub.", "download"],
+	"marathon": ["Marathon", "Hit 10,000 notes in total.", "maps"],
+}
+
 const BADGE_COLORS := ["#00F0FF", "#FF2A85", "#FFE600", "#2EE59D", "#A54BFF", "#FF8A3D", "#F4F7FF"]
 
 var path := PATH
@@ -65,6 +91,7 @@ func _fill_defaults(p: Dictionary) -> void:
 		"total_pp": 0.0, "rank_tier": "Unranked", "play_count": 0, "ranked_play_count": 0,
 		"total_hits": 0, "total_misses": 0, "best_accuracy": 0.0, "max_combo_ever": 0,
 		"scores": {}, "history": [], "favorites": [],
+		"achievements": {}, "s_ranks": 0, "holds_done": 0, "genres": [],
 	}
 	for k in defaults:
 		if not p.has(k):
@@ -152,6 +179,10 @@ func reset_scores(id: String) -> void:
 		return
 	for k in ["scores", "history"]:
 		p[k] = {} if k == "scores" else []
+	p["achievements"] = {}
+	p["genres"] = []
+	p["s_ranks"] = 0
+	p["holds_done"] = 0
 	for k in ["total_pp", "best_accuracy"]:
 		p[k] = 0.0
 	for k in ["play_count", "ranked_play_count", "total_hits", "total_misses", "max_combo_ever"]:
@@ -194,7 +225,7 @@ func record_run(run: Dictionary) -> Dictionary:
 	var grade := Rank.grade_for(float(run["accuracy"]), int(run["misses"]), bool(run.get("failed", false)))
 	var pp := Rank.play_pp(float(run["stars"]), float(run["accuracy"]), int(run["max_combo"]),
 		int(run["total_notes"]), grade, float(run.get("speed", 1.0)), bool(run.get("no_fail", false)),
-		bool(run.get("failed", false)))
+		bool(run.get("failed", false)), bool(run.get("hidden", false)))
 	var ranked := bool(run.get("ranked", true))
 	var old_total := float(p["total_pp"])
 	var old_tier := Rank.tier_info(old_total)
@@ -251,11 +282,78 @@ func record_run(run: Dictionary) -> Dictionary:
 	save()
 	profiles_changed.emit()
 	var new_tier := Rank.tier_info(float(p["total_pp"]))
+	var unlocked := _check_achievements(p, run, grade, new_tier)
+	if not unlocked.is_empty():
+		save()
 	return {
+		"unlocked": unlocked,
 		"pp": pp, "grade": grade, "ranked": ranked, "new_best": new_best, "pp_improved": pp_improved,
 		"old_total": old_total, "new_total": float(p["total_pp"]),
 		"old_tier": old_tier, "new_tier": new_tier, "tier_up": int(new_tier["index"]) > int(old_tier["index"]),
 	}
+
+
+## Unlocks achievements earned by this run. Returns the newly unlocked names.
+func _check_achievements(p: Dictionary, run: Dictionary, grade: String, tier: Dictionary) -> Array:
+	var failed := bool(run.get("failed", false))
+	if not failed and grade in ["SS", "S"]:
+		p["s_ranks"] = int(p.get("s_ranks", 0)) + 1
+	p["holds_done"] = int(p.get("holds_done", 0)) + int(run.get("holds_completed", 0))
+	var genre := String(run.get("genre", ""))
+	if not failed and genre != "" and not (genre in p["genres"]):
+		p["genres"].append(genre)
+	var hour := int(Time.get_time_dict_from_system()["hour"])
+	var checks := {
+		"first_clear": not failed,
+		"full_combo": not failed and int(run["misses"]) == 0,
+		"ss": grade == "SS",
+		"s_x10": int(p["s_ranks"]) >= 10,
+		"combo_100": int(p["max_combo_ever"]) >= 100,
+		"combo_500": int(p["max_combo_ever"]) >= 500,
+		"plays_10": int(p["play_count"]) >= 10,
+		"plays_50": int(p["play_count"]) >= 50,
+		"plays_200": int(p["play_count"]) >= 200,
+		"tech_clear": not failed and String(run.get("version", "")) == "Tech",
+		"holds_50": int(p["holds_done"]) >= 50,
+		"speed_up": not failed and float(run.get("speed", 1.0)) >= 1.25,
+		"hidden": not failed and bool(run.get("hidden", false)),
+		"stars_6": not failed and float(run["stars"]) >= 6.0,
+		"stars_8": not failed and float(run["stars"]) >= 8.0,
+		"tier_gold": int(tier["index"]) >= 3,
+		"tier_diamond": int(tier["index"]) >= 6,
+		"tier_prism": int(tier["index"]) >= 8,
+		"genres_5": p["genres"].size() >= 5,
+		"night_owl": hour < 4,
+		"marathon": int(p["total_hits"]) >= 10000,
+	}
+	var out: Array = []
+	for id in checks:
+		if checks[id] and unlock(id, false):
+			out.append(ACHIEVEMENTS[id][0])
+	return out
+
+
+## Unlocks one achievement for the active profile. Returns true if it is new.
+func unlock(id: String, save_now: bool = true) -> bool:
+	var p := active()
+	if p.is_empty() or not ACHIEVEMENTS.has(id) or p["achievements"].has(id):
+		return false
+	p["achievements"][id] = int(Time.get_unix_time_from_system())
+	if save_now:
+		save()
+		profiles_changed.emit()
+	return true
+
+
+## Every profile on this device ranked by total PP (the local leaderboard).
+func hall_of_fame() -> Array:
+	var rows: Array = []
+	for p in data["profiles"]:
+		rows.append({"name": p["name"], "badge_color": p["badge_color"], "total_pp": float(p["total_pp"]),
+			"tier": p["rank_tier"], "plays": int(p["play_count"]), "best_accuracy": float(p["best_accuracy"]),
+			"achievements": p.get("achievements", {}).size(), "is_active": p["id"] == data["active_id"]})
+	rows.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return a["total_pp"] > b["total_pp"])
+	return rows
 
 
 func recompute(p: Dictionary) -> void:

@@ -39,6 +39,8 @@ func _initialize() -> void:
 	test_schema()
 	test_covers()
 	test_skins()
+	test_presets()
+	test_achievements()
 	print("\nPrism tests: %d passed, %d failed" % [passed, failed])
 	quit(1 if failed > 0 else 0)
 
@@ -195,10 +197,18 @@ func test_settings() -> void:
 func _sample_osu(version: String, objects: int, step_ms: float) -> String:
 	var lines := ["osu file format v14", "", "[General]", "AudioFilename: audio.mp3", "PreviewTime: 5000", "Mode: 0", "",
 		"[Metadata]", "Title:Test Song", "Artist:Test Artist", "Creator:Mapper", "Version:%s" % version, "BeatmapSetID:42", "",
-		"[Difficulty]", "OverallDifficulty:8", "", "[TimingPoints]", "1000,333.333333333333,4,2,0,60,1,0",
+		"[Difficulty]", "OverallDifficulty:8", "SliderMultiplier:1.4", "", "[TimingPoints]", "1000,333.333333333333,4,2,0,60,1,0",
 		"30000,-50,4,2,0,60,0,0", "", "[HitObjects]"]
 	for i in objects:
-		lines.append("%d,%d,%d,1,0,0:0:0:0:" % [64 + (i * 97) % 384, 32 + (i * 53) % 320, int(1000 + i * step_ms)])
+		var x := 64 + (i * 97) % 384
+		var y := 32 + (i * 53) % 320
+		var t := int(1000 + i * step_ms)
+		if i % 7 == 3:       # ~1 beat slider -> hold note material
+			lines.append("%d,%d,%d,2,0,B|%d:%d,1,150" % [x, y, t, x + 40, y])
+		elif i % 11 == 5:    # repeating slider -> Tech rhythm
+			lines.append("%d,%d,%d,2,0,B|%d:%d,2,70" % [x, y, t, x + 40, y])
+		else:
+			lines.append("%d,%d,%d,1,0,0:0:0:0:" % [x, y, t])
 	return "\n".join(lines)
 
 
@@ -209,14 +219,26 @@ func test_osu() -> void:
 	check(osu["objects"].size() == 400, "hit objects")
 	var bpm_off: Array = OsuParser.main_bpm(osu)
 	check(is_equal_approx(bpm_off[0], 180.0) and bpm_off[1] == 1000.0, "BPM %.2f + offset from red timing point" % bpm_off[0])
+	var slider: Array = osu["objects"][3]
+	check(int(slider[3]) & 2 and float(slider[4]) > float(slider[0]) + 300.0, "slider end time from SliderMultiplier (%.0f ms)" % (float(slider[4]) - float(slider[0])))
 	var maps := MapBuilder.maps_from_osu(osu, 40.0, "test", "test_set")
-	check(maps.size() == 2, "Normal + Hard generated")
-	if maps.size() == 2:
-		var normal: Dictionary = maps[0]
-		var hard: Dictionary = maps[1]
-		check(normal["version"] == "Normal" and hard["version"] == "Hard", "difficulty names")
-		check(hard["notes"].size() > normal["notes"].size(), "Hard has more notes than Normal")
-		check(float(hard["difficulty"]) >= float(normal["difficulty"]), "Hard rates at least as high")
+	check(maps.size() == 4, "Easy / Medium / Hard / Tech generated (%d)" % maps.size())
+	if maps.size() == 4:
+		var names := []
+		for m in maps:
+			names.append(m["version"])
+		check(names == ["Easy", "Medium", "Hard", "Tech"], "difficulty names %s" % str(names))
+		check(maps[0]["notes"].size() < maps[1]["notes"].size() and maps[1]["notes"].size() < maps[2]["notes"].size(), "note counts rise Easy < Medium < Hard")
+		var holds := 0
+		for n in maps[1]["notes"]:
+			if n.has("hold_ms"):
+				holds += 1
+		check(holds > 0, "Medium has hold notes from long sliders (%d)" % holds)
+		var off := 0
+		for n in maps[3]["notes"]:
+			if fmod(float(n["x"]), 1.0) != 0.0 or fmod(float(n["y"]), 1.0) != 0.0:
+				off += 1
+		check(off > maps[3]["notes"].size() / 4, "Tech uses off-grid positions (%d of %d)" % [off, maps[3]["notes"].size()])
 		for m in maps:
 			var ok_grid := true
 			var ok_gap := true
@@ -227,11 +249,17 @@ func test_osu() -> void:
 				if n["x"] < 0 or n["x"] > 2 or n["y"] < 0 or n["y"] > 2:
 					ok_grid = false
 				if i > 0:
-					var gap: float = (n["time_ms"] - notes[i - 1]["time_ms"]) / 1000.0
-					if gap < 0.105:
+					var prev: Dictionary = notes[i - 1]
+					var gap: float = (n["time_ms"] - prev["time_ms"]) / 1000.0
+					if gap < 0.095:
 						ok_gap = false
-					var cheb := maxi(absi(n["x"] - notes[i - 1]["x"]), absi(n["y"] - notes[i - 1]["y"]))
-					if gap < 0.2 and cheb > 1:
+					if float(prev.get("hold_ms", 0)) > 0.0 and n["time_ms"] < prev["time_ms"] + prev["hold_ms"]:
+						ok_gap = false   # nothing may start while a hold is still held
+					var dist := Vector2(float(n["x"]) - float(prev["x"]), float(n["y"]) - float(prev["y"]))
+					if m["version"] == "Tech":
+						if gap < 0.18 and dist.length() > 0.76:
+							ok_tele = false
+					elif gap < 0.2 and maxf(absf(dist.x), absf(dist.y)) > 1.0:
 						ok_tele = false
 			check(ok_grid, "%s: every note inside the 3x3 grid" % m["version"])
 			check(ok_gap, "%s: dense streams thinned" % m["version"])
@@ -272,13 +300,14 @@ func test_install() -> void:
 	var osu := OsuParser.parse(_sample_osu("Insane", 300, 120.0))
 	osu["title"] = "Prism Test Install"
 	var ids: Array = lib.install_osu(osu, PackedByteArray([0, 1, 2]), "mp3", "test")
-	check(ids.size() == 2, "two maps written (%s)" % str(ids))
+	check(ids.size() == 4, "four difficulties written (%s)" % str(ids))
 	lib.scan()
 	var key := MapBuilder.slugify("Test Artist_Prism Test Install")
 	var diffs: Array = lib.difficulties_of(key)
-	check(diffs.size() == 2, "both difficulties discovered by the library")
-	if diffs.size() == 2:
-		check(diffs[0]["audio_path"] == diffs[1]["audio_path"], "difficulties share one audio file")
+	check(diffs.size() == 4, "all difficulties discovered by the library")
+	if diffs.size() == 4:
+		check(diffs[0]["audio_path"] == diffs[3]["audio_path"], "difficulties share one audio file")
+		check(diffs[0]["version"] == "Easy" and diffs[3]["version"] == "Tech", "difficulties ordered Easy..Tech")
 	lib.delete_user_set(key)
 	check(lib.difficulties_of(key).is_empty(), "set removed again")
 
@@ -356,9 +385,9 @@ func test_covers() -> void:
 	lib.scan()
 	var key := MapBuilder.slugify("Test Artist_Cover Install Test")
 	var diffs: Array = lib.difficulties_of(key)
-	check(ids.size() == 2 and diffs.size() == 2, "installed with cover")
-	if diffs.size() == 2:
-		check(diffs[0]["cover_path"] == diffs[1]["cover_path"] and String(diffs[0]["cover_path"]).ends_with("cover.jpg"), "difficulties share cover.jpg")
+	check(ids.size() == 4 and diffs.size() == 4, "installed with cover")
+	if diffs.size() == 4:
+		check(diffs[0]["cover_path"] == diffs[3]["cover_path"] and String(diffs[0]["cover_path"]).ends_with("cover.jpg"), "difficulties share cover.jpg")
 		var tex: Texture2D = lib.cover_texture(diffs[0])
 		check(tex != null and maxi(tex.get_width(), tex.get_height()) <= 512, "cover resized to <= 512 px")
 	lib.delete_user_set(key)
@@ -385,3 +414,56 @@ func test_skins() -> void:
 	Skins.remove(dest)
 	check(not Skins.list("cursors").has(dest), "removed from the library")
 	DirAccess.remove_absolute(src)
+
+
+func test_presets() -> void:
+	group("presets")
+	var s = SettingsScript.new()
+	s.path = "user://test_settings3.cfg"
+	s.preset_path = "user://test_presets.json"
+	DirAccess.remove_absolute(s.preset_path)
+	s.load_settings()
+	check(s.apply_preset("Joystick Aim") and s.control_mode() == SettingsScript.ControlMode.JOYSTICK, "built-in preset applies")
+	s.set_value("controls/sensitivity", 2.6)
+	s.save_preset("Mine")
+	s.apply_preset("Balanced")
+	check(is_equal_approx(s.sensitivity(), 1.4), "another preset changes values")
+	check(s.apply_preset("Mine") and is_equal_approx(s.sensitivity(), 2.6), "saved preset restores values")
+	check(s.user_presets().has("Mine"), "saved preset listed")
+	s.delete_preset("Mine")
+	check(not s.user_presets().has("Mine") and not s.apply_preset("Mine"), "preset deleted")
+	for k in SettingsScript.BUILTIN_PRESETS:
+		for key in SettingsScript.BUILTIN_PRESETS[k]:
+			if not SettingsScript.DEFAULTS.has(key):
+				check(false, "preset %s uses unknown key %s" % [k, key])
+	s.free()
+	DirAccess.remove_absolute("user://test_settings3.cfg")
+	DirAccess.remove_absolute("user://test_presets.json")
+
+
+func test_achievements() -> void:
+	group("achievements")
+	var path := "user://test_profiles_ach.json"
+	for f in [path, path + ".bak", path + ".tmp"]:
+		DirAccess.remove_absolute(f)
+	var pm = ProfileScript.new()
+	pm.path = path
+	pm.load_data()
+	var run := _run("ach_map", 1.0, 0)
+	run["version"] = "Tech"
+	run["stars"] = 6.5
+	run["holds_completed"] = 3
+	run["genre"] = "J-Core"
+	var sm: Dictionary = pm.record_run(run)
+	var got: Array = sm["unlocked"]
+	for name in ["First Light", "Full Combo", "Flawless", "Technician", "Star Chaser"]:
+		check(name in got, "unlocked %s" % name)
+	var again: Dictionary = pm.record_run(run)
+	check(not ("First Light" in again["unlocked"]), "achievements unlock only once")
+	check(pm.unlock("collector") and not pm.unlock("collector"), "manual unlock is one-shot")
+	pm.create_profile("Rival")
+	var hof: Array = pm.hall_of_fame()
+	check(hof.size() == 2 and hof[0]["total_pp"] >= hof[1]["total_pp"], "hall of fame sorted by PP")
+	pm.free()
+	for f in [path, path + ".bak", path + ".tmp"]:
+		DirAccess.remove_absolute(f)

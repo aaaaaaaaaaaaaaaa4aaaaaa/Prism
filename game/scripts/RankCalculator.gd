@@ -39,7 +39,7 @@ static func effective_stars(stars: float, speed: float) -> float:
 ## PP for one play.
 ## accuracy 0..1, combo_ratio = max_combo / total_notes.
 static func play_pp(stars: float, accuracy: float, max_combo: int, total_notes: int,
-		grade: String, speed: float = 1.0, no_fail: bool = false, failed: bool = false) -> float:
+		grade: String, speed: float = 1.0, no_fail: bool = false, failed: bool = false, hidden: bool = false) -> float:
 	if failed or total_notes <= 0 or stars <= 0.0:
 		return 0.0
 	var s := maxf(effective_stars(stars, speed), 0.1)
@@ -49,7 +49,7 @@ static func play_pp(stars: float, accuracy: float, max_combo: int, total_notes: 
 	var combo_factor := 0.6 + 0.4 * pow(combo_ratio, 0.8)
 	var length_factor := 0.9 + 0.1 * minf(1.0, total_notes / 400.0)
 	var grade_bonus := 1.10 if grade == "SS" else (1.04 if grade == "S" else 1.0)
-	var mod_factor := 0.9 if no_fail else 1.0
+	var mod_factor := (0.9 if no_fail else 1.0) * (1.06 if hidden else 1.0)
 	return snappedf(base * acc_factor * combo_factor * length_factor * grade_bonus * mod_factor, 0.01)
 
 

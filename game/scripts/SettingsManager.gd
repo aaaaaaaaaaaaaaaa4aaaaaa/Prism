@@ -7,13 +7,16 @@ signal setting_changed(key: String, value: Variant)
 enum ControlMode { TRACKPAD, DIRECT, JOYSTICK }
 
 const PATH := "user://settings.cfg"
-const HIT_SOUNDS := ["Tick", "Clap", "Soft", "Off"]
+const HIT_SOUNDS := ["Click", "Tick", "Clap", "Soft", "Off"]
 const FPS_CHOICES := ["60", "90", "120", "Uncapped"]
 const FPS_VALUES := [60, 90, 120, 0]
 const CONTROL_MODES := ["Relative Trackpad", "Direct Touch / Swipe", "Side Joystick"]
 const CONTROL_SHORT := ["Trackpad", "Direct", "Joystick"]
-const CURSOR_STYLES := ["Prism Orb", "Soft Glow", "Crisp Dot", "Star", "Custom Image"]
-const NOTE_STYLES := ["Neon Square", "Solid", "Thin Frame", "Gradient", "Directional", "Custom Image"]
+const CURSOR_STYLES := ["Prism Orb", "Soft Glow", "Crisp Dot", "Star", "Ring", "Crosshair", "Custom Image"]
+const NOTE_STYLES := ["Neon Square", "Solid", "Thin Frame", "Gradient", "Directional", "Circle", "Hexagon", "Custom Image"]
+const HIT_EFFECTS := ["Burst", "Shockwave", "Burst + Shockwave", "None"]
+const CURSOR_CUSTOM := 6
+const NOTE_CUSTOM := 7
 const GRID_STYLES := ["None", "Corners", "Border", "Full Grid"]
 ## Swatches offered by "color" settings (brand palette + a few extras).
 const SWATCHES := ["#00F0FF", "#FF2A85", "#FFE600", "#F4F7FF", "#FF334B", "#A54BFF", "#2EE59D", "#FF8A3D"]
@@ -24,6 +27,8 @@ const DEFAULTS := {
 	"audio/sfx_volume": 0.7,
 	"audio/offset_ms": 0,
 	"audio/hit_sound": 0,
+	"audio/menu_music": 0.55,
+	"audio/ui_sounds": true,
 	"controls/mode": 0,
 	"controls/sensitivity": 1.4,
 	"controls/approach_ms": 750,
@@ -61,11 +66,15 @@ const DEFAULTS := {
 	"skin/note_image": "",
 	"skin/note_color": "#FF2A85",
 	"skin/grid_style": 1,
+	"skin/hit_effect": 2,
 	"skin/grid_color": "#00F0FF",
 	"visuals/tunnel": true,
 	"visuals/chevron": false,
 	"visuals/rays": false,
 	"visuals/nebula": false,
+	"visuals/stars": false,
+	"visuals/aurora": false,
+	"visuals/hexgrid": false,
 	"visuals/image": false,
 	"visuals/image_path": "",
 	"visuals/tint_r": 1.0,
@@ -77,6 +86,8 @@ const DEFAULTS := {
 	"play/ranked": true,
 	"play/no_fail": false,
 	"play/speed": 1.0,
+	"play/hidden": false,
+	"play/mirror": false,
 	"library/sort": 0,
 	"library/filter": 0,
 	"library/min_stars": 0.0,
@@ -84,6 +95,7 @@ const DEFAULTS := {
 
 ## Drives the settings drawer UI (and its search). Sections in display order.
 const SECTIONS := [
+	{"id": "presets", "title": "Presets", "icon": "star"},
 	{"id": "gameplay", "title": "Gameplay & Timing", "icon": "play"},
 	{"id": "controls", "title": "Controls", "icon": "controls"},
 	{"id": "skin", "title": "Visuals & Skins", "icon": "visuals"},
@@ -113,6 +125,7 @@ const SCHEMA := [
 	{"section": "skin", "key": "skin/grid_color", "label": "Grid Color", "type": "color"},
 	{"section": "skin", "key": "skin/note_style", "label": "Note Style", "type": "choice", "options": NOTE_STYLES},
 	{"section": "skin", "key": "skin/note_color", "label": "Note Color", "type": "color"},
+	{"section": "skin", "key": "skin/hit_effect", "label": "Hit Effect", "type": "choice", "options": HIT_EFFECTS},
 	{"section": "skin", "key": "skin/cursor_style", "label": "Cursor Style", "type": "choice", "options": CURSOR_STYLES},
 	{"section": "skin", "key": "skin/cursor_color", "label": "Cursor Color", "type": "color"},
 	{"section": "skin", "key": "skin/cursor_scale", "label": "Cursor Size", "type": "slider", "min": 0.5, "max": 2.0, "step": 0.05, "fmt": "x"},
@@ -136,10 +149,45 @@ const SCHEMA := [
 	{"section": "audio", "key": "audio/music_volume", "label": "Music Volume", "type": "slider", "min": 0.0, "max": 1.0, "step": 0.01, "fmt": "pct"},
 	{"section": "audio", "key": "audio/sfx_volume", "label": "Hit SFX Volume", "type": "slider", "min": 0.0, "max": 1.0, "step": 0.01, "fmt": "pct"},
 	{"section": "audio", "key": "audio/hit_sound", "label": "Hit Sound Style", "type": "choice", "options": HIT_SOUNDS},
+	{"section": "audio", "key": "audio/menu_music", "label": "Menu Music Volume", "type": "slider", "min": 0.0, "max": 1.0, "step": 0.01, "fmt": "pct"},
+	{"section": "audio", "key": "audio/ui_sounds", "label": "Menu Tap Sounds", "type": "toggle"},
 	{"section": "audio", "key": "audio/offset_ms", "label": "Audio Offset", "type": "slider", "min": -200, "max": 200, "step": 1, "fmt": "ms_signed", "hint": "Positive if notes feel early. Use Tap to Calibrate below."},
 ]
 
+## Built-in presets: each one is a bundle of settings applied in one tap.
+const PRESET_PATH := "user://presets.json"
+const BUILTIN_PRESETS := {
+	"Balanced": {"controls/mode": 0, "controls/sensitivity": 1.4, "controls/hit_window_ms": 130, "controls/hitbox": 0.12,
+		"controls/use_map_approach": true, "skin/grid_style": 1, "visuals/tunnel": true, "display/glow": 1.0,
+		"display/fov_kick": true, "display/cursor_trail": true, "hud/counters": false},
+	"Pro Trackpad": {"controls/mode": 0, "controls/sensitivity": 1.9, "controls/hit_window_ms": 105, "controls/hitbox": 0.06,
+		"skin/grid_style": 1,
+	"skin/hit_effect": 2, "skin/cursor_style": 2, "skin/note_style": 2, "visuals/tunnel": false, "display/glow": 0.5,
+		"display/fov_kick": false, "hud/counters": true, "display/hit_error_bar": true, "skin/trail_length": 0.08},
+	"Joystick Aim": {"controls/mode": 2, "controls/joy_response": 0, "controls/sensitivity": 1.25, "controls/joy_deadzone": 0.1,
+		"controls/joy_curve": 1.4, "controls/joy_floating": true, "controls/joy_radius": 130, "controls/hitbox": 0.16,
+		"controls/hit_window_ms": 140},
+	"Joystick Steer": {"controls/mode": 2, "controls/joy_response": 1, "controls/joy_speed": 7.0, "controls/sensitivity": 1.2,
+		"controls/joy_deadzone": 0.12, "controls/joy_curve": 1.6, "controls/joy_floating": false, "controls/hitbox": 0.18},
+	"Direct Touch Casual": {"controls/mode": 1, "controls/hit_window_ms": 165, "controls/hitbox": 0.22, "play/no_fail": true,
+		"play/ranked": false, "controls/use_map_approach": false, "controls/approach_ms": 950, "skin/grid_style": 3},
+	"Minimal": {"visuals/tunnel": false, "visuals/chevron": false, "visuals/rays": false, "visuals/nebula": false,
+		"visuals/cover_backdrop": true, "visuals/dim": 0.85, "skin/grid_style": 1, "skin/note_style": 2,
+		"skin/cursor_style": 1, "display/glow": 0.4, "display/fov_kick": false, "hud/progress": false, "hud/grade": false},
+	"Max Visuals": {"visuals/tunnel": true, "visuals/rays": true, "visuals/nebula": true, "display/glow": 1.6,
+		"skin/note_style": 3, "skin/cursor_style": 0, "skin/trail_length": 0.26, "display/fov_kick": true,
+		"display/fov_kick_strength": 1.5, "visuals/dim": 0.6, "skin/grid_style": 2},
+	"Battery Saver": {"display/target_fps": 0, "display/glow": 0.0, "visuals/tunnel": false, "visuals/rays": false,
+		"visuals/nebula": false,
+	"visuals/stars": false,
+	"visuals/aurora": false,
+	"visuals/hexgrid": false, "visuals/chevron": false, "visuals/cover_backdrop": false, "display/cursor_trail": false},
+}
+## Keys never stored in presets (library state, per-run mods).
+const PRESET_SKIP := ["library/", "play/speed"]
+
 var path := PATH
+var preset_path := PRESET_PATH
 var values := {}
 var _dirty := false
 var _save_timer: Timer
@@ -228,6 +276,56 @@ func _apply(key: String) -> void:
 			AudioServer.set_bus_volume_db(0, linear_to_db_safe(float(values[key])))
 		"display/target_fps":
 			Engine.max_fps = FPS_VALUES[clampi(int(values[key]), 0, FPS_VALUES.size() - 1)]
+
+
+# ---- presets ---------------------------------------------------------------
+
+func user_presets() -> Dictionary:
+	if not FileAccess.file_exists(preset_path):
+		return {}
+	var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(preset_path))
+	return parsed if typeof(parsed) == TYPE_DICTIONARY else {}
+
+
+func _write_user_presets(d: Dictionary) -> void:
+	var f := FileAccess.open(preset_path, FileAccess.WRITE)
+	if f:
+		f.store_string(JSON.stringify(d, "\t"))
+		f.close()
+
+
+## Applies a built-in or saved preset. Returns false if the name is unknown.
+func apply_preset(preset_name: String) -> bool:
+	var values_to_set: Dictionary = BUILTIN_PRESETS.get(preset_name, {})
+	if values_to_set.is_empty():
+		values_to_set = user_presets().get(preset_name, {})
+	if values_to_set.is_empty():
+		return false
+	for k in values_to_set:
+		if DEFAULTS.has(k):
+			set_value(k, values_to_set[k])
+	return true
+
+
+## Saves every current setting (except library state / speed) under `preset_name`.
+func save_preset(preset_name: String) -> void:
+	var snap := {}
+	for k in values:
+		var skip := false
+		for prefix in PRESET_SKIP:
+			if String(k).begins_with(prefix):
+				skip = true
+		if not skip:
+			snap[k] = values[k]
+	var d := user_presets()
+	d[preset_name.strip_edges().substr(0, 24)] = snap
+	_write_user_presets(d)
+
+
+func delete_preset(preset_name: String) -> void:
+	var d := user_presets()
+	d.erase(preset_name)
+	_write_user_presets(d)
 
 
 func schema_for(section: String) -> Array:

@@ -160,6 +160,8 @@ func _build_section(sec: Dictionary) -> void:
 		_add_row(_setting_row(item), "%s %s %s" % [item["label"], item.get("hint", ""), sec["title"]], id)
 		if item["key"] == "audio/offset_ms":
 			_add_row(_calibrator_row(), "tap calibrate calibration offset latency sync " + String(sec["title"]), id)
+	if id == "presets":
+		_add_row(_presets_row(), "presets preset sensitivity joystick trackpad direct casual pro minimal visuals battery save load", id)
 	if id == "skin":
 		_add_row(_action_row("Skins, Cursors & Backgrounds", "Import images, pick presets and watch the live preview.", "OPEN", Color("a54bff"),
 			func() -> void: shell.go("visuals")), "skins custom cursor notes background image import preview", id)
@@ -260,6 +262,105 @@ func _setting_row(item: Dictionary) -> Control:
 		hl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		v.add_child(hl)
 	return pc
+
+
+const PRESET_INFO := {
+	"Balanced": "Default feel: trackpad, corner grid, tunnel on.",
+	"Pro Trackpad": "Fast trackpad, tight windows, minimal visuals, counters on.",
+	"Joystick Aim": "Side joystick, position aim, floating stick.",
+	"Joystick Steer": "Side joystick, velocity steering, fixed stick.",
+	"Direct Touch Casual": "Tap the grid, wide windows, No Fail, casual.",
+	"Minimal": "No tunnel or layers, thin notes, dimmed cover only.",
+	"Max Visuals": "Every effect on: rays, nebula, strong glow, long trail.",
+	"Battery Saver": "60 FPS, no glow, no tunnel or backdrop layers.",
+}
+
+
+func _presets_row() -> Control:
+	var pc := _row_panel()
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 10)
+	pc.add_child(v)
+	v.add_child(UI.label("One tap applies a whole bundle of settings. Tweak anything afterwards.", 14, P.STEEL))
+	var grid := GridContainer.new()
+	grid.columns = 2
+	grid.add_theme_constant_override("h_separation", 8)
+	grid.add_theme_constant_override("v_separation", 8)
+	v.add_child(grid)
+	for preset_name in Settings.BUILTIN_PRESETS:
+		var b := Button.new()
+		b.focus_mode = Control.FOCUS_NONE
+		b.custom_minimum_size = Vector2(0, 66)
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var inner := VBoxContainer.new()
+		inner.set_anchors_preset(Control.PRESET_FULL_RECT)
+		inner.offset_left = 14
+		inner.offset_top = 8
+		inner.offset_right = -10
+		inner.add_theme_constant_override("separation", 0)
+		inner.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		b.add_child(inner)
+		inner.add_child(UI.label(preset_name, 17, P.CYAN))
+		var d := UI.label(PRESET_INFO.get(preset_name, ""), 12, P.STEEL)
+		d.clip_text = true
+		d.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		inner.add_child(d)
+		var pn: String = preset_name
+		b.pressed.connect(func() -> void:
+			Settings.apply_preset(pn)
+			UI.toast(self, "Preset applied: %s" % pn))
+		grid.add_child(b)
+	v.add_child(UI.label("Your presets", 16, P.ICE))
+	var mine := Settings.user_presets()
+	if mine.is_empty():
+		v.add_child(UI.label("None yet. Save your current setup below.", 13, P.STEEL))
+	for preset_name in mine:
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 8)
+		var apply := UI.button(preset_name, 16, P.MAGENTA)
+		apply.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var pn: String = preset_name
+		apply.pressed.connect(func() -> void:
+			Settings.apply_preset(pn)
+			UI.toast(self, "Preset applied: %s" % pn))
+		row.add_child(apply)
+		var del := UI.icon_button("trash", "", 16, P.CRIMSON, 48)
+		del.pressed.connect(func() -> void:
+			Settings.delete_preset(pn)
+			_rebuild_presets(pc))
+		row.add_child(del)
+		v.add_child(row)
+	var save_row := HBoxContainer.new()
+	save_row.add_theme_constant_override("separation", 8)
+	v.add_child(save_row)
+	var le := LineEdit.new()
+	le.placeholder_text = "Preset name"
+	le.max_length = 24
+	le.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	le.custom_minimum_size = Vector2(0, 48)
+	save_row.add_child(le)
+	var save := UI.button("SAVE CURRENT", 16, P.CYAN)
+	save.pressed.connect(func() -> void:
+		var n := le.text.strip_edges()
+		if n == "":
+			n = "My Preset %d" % (Settings.user_presets().size() + 1)
+		Settings.save_preset(n)
+		UI.toast(self, "Saved preset: %s" % n)
+		_rebuild_presets(pc))
+	save_row.add_child(save)
+	pc.set_meta("presets_row", true)
+	return pc
+
+
+func _rebuild_presets(old: Control) -> void:
+	var idx := old.get_index()
+	var fresh := _presets_row()
+	_content.add_child(fresh)
+	_content.move_child(fresh, idx)
+	for r in _rows:
+		if r["node"] == old:
+			r["node"] = fresh
+	old.queue_free()
 
 
 func _swatch(hex: String, on: bool) -> Button:

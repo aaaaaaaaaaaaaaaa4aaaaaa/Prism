@@ -18,16 +18,50 @@ static func _to_wav(samples: PackedFloat32Array) -> AudioStreamWAV:
 	return wav
 
 
-## Hit sound by style index (see Settings.HIT_SOUNDS): 0 Tick, 1 Clap, 2 Soft, 3 Off.
+## Hit sound by style index (see Settings.HIT_SOUNDS): 0 Click, 1 Tick, 2 Clap, 3 Soft, 4 Off.
 static func hit_sound_style(style: int) -> AudioStreamWAV:
 	match style:
 		1:
-			return clap_sound()
+			return hit_sound()
 		2:
-			return soft_sound()
+			return clap_sound()
 		3:
+			return soft_sound()
+		4:
 			return null
-	return hit_sound()
+	return click_sound()
+
+
+## Crisp mechanical click: a ~1 ms bright transient, a short resonant "tock" and
+## a tiny noise snap. Very short so rapid streams stay clean.
+static func click_sound() -> AudioStreamWAV:
+	var n := int(RATE * 0.045)
+	var s := PackedFloat32Array()
+	s.resize(n)
+	var seed_v := 424242
+	var lp := 0.0
+	for i in n:
+		var t := float(i) / RATE
+		seed_v = (seed_v * 1103515245 + 12345) & 0x7fffffff
+		var noise := (float(seed_v) / 1073741823.5) - 1.0
+		lp = lp * 0.55 + noise * 0.45
+		var snap := (noise - lp) * exp(-t * 900.0) * 0.9          # high-passed noise burst
+		var tock := sin(TAU * 3200.0 * t) * exp(-t * 260.0) * 0.55  # bright body
+		var knock := sin(TAU * 1150.0 * t) * exp(-t * 140.0) * 0.35 # low "tock"
+		var v := snap + tock + knock
+		s[i] = clampf(v, -1.0, 1.0) * 0.8
+	return _to_wav(s)
+
+
+## Very short, quiet UI tap for menu buttons.
+static func ui_tap() -> AudioStreamWAV:
+	var n := int(RATE * 0.025)
+	var s := PackedFloat32Array()
+	s.resize(n)
+	for i in n:
+		var t := float(i) / RATE
+		s[i] = (sin(TAU * 2600.0 * t) * 0.5 + sin(TAU * 5200.0 * t) * 0.2) * exp(-t * 320.0) * 0.45
+	return _to_wav(s)
 
 
 static func clap_sound() -> AudioStreamWAV:

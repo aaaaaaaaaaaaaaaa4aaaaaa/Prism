@@ -221,6 +221,79 @@ GENRES = {  # display name -> osu! mirror search text
 }
 MAX_PER_MAPPER = 2   # keeps one prolific mapper (or one song series) from filling the pack
 
+# Extra search phrasings per genre, used to reach a large catalog (mirrors return ~100 per query).
+CATALOG_QUERIES = {
+    "Nightcore": ["nightcore", "nightcore cut ver", "sped up"],
+    "Camellia": ["camellia", "camellia remix", "cametek"],
+    "Breakcore": ["breakcore", "goreshit", "machine girl"],
+    "Speedcore": ["speedcore", "extratone", "xi"],
+    "DnB": ["drum and bass", "liquid dnb", "neurofunk"],
+    "Hardstyle": ["hardstyle", "rawstyle", "hardcore"],
+    "Frenchcore": ["frenchcore", "dr. peacock", "sefa"],
+    "Anime Openings": ["tv size", "opening", "anime"],
+    "Vocaloid": ["vocaloid", "hatsune miku", "kagamine"],
+    "Touhou Remix": ["touhou", "iosys", "bad apple"],
+    "J-Core": ["j-core", "dj noriken", "t+pazolite"],
+    "Chiptune": ["chiptune", "8bit", "nanahira"],
+    "Electronic": ["electronic", "future bass", "electro house"],
+    "Dubstep": ["dubstep", "riddim", "virtual riot"],
+}
+
+
+def build_catalog(genres, args, size: int) -> list[dict]:
+    """Metadata-only catalog (no downloads) of ~size sets, balanced across genres.
+    The app's Online Hub 'Library' tab lists it and downloads songs on demand."""
+    pools: list[tuple[str, list[dict]]] = []
+    for name, query in genres:
+        found: list[dict] = []
+        seen_local: set[int] = set()
+        for q in CATALOG_QUERIES.get(name, [query]):
+            for m in MIRRORS:
+                got = m.search(q, 100, 0)
+                if got:
+                    for s_ in got:
+                        if s_["set_id"] not in seen_local:
+                            seen_local.add(s_["set_id"])
+                            found.append(s_)
+                    break
+        found.sort(key=lambda s_: -s_["plays"])
+        pools.append((name, found))
+        log(f"  catalog: {name}: {len(found)} candidate set(s)")
+    out: list[dict] = []
+    seen: set[int] = set()
+    per_mapper: dict[str, int] = {}
+    while len(out) < size and any(p for _, p in pools):
+        for name, pool in pools:
+            while pool:
+                s_ = pool.pop(0)
+                if s_["set_id"] in seen:
+                    continue
+                if s_["status"] and s_["status"] not in STATUS_OK:
+                    continue
+                std = [d for d in s_["diffs"] if d["mode"] == 0]
+                if s_["diffs"] and not std:
+                    continue
+                if not s_["bpm"] or not (args.min_bpm <= s_["bpm"] <= args.max_bpm):
+                    continue
+                if s_["length"] and not (MIN_LEN <= s_["length"] <= MAX_LEN):
+                    continue
+                mapper = s_["creator"].lower()
+                if per_mapper.get(mapper, 0) >= 4:
+                    continue
+                per_mapper[mapper] = per_mapper.get(mapper, 0) + 1
+                seen.add(s_["set_id"])
+                out.append({"id": s_["set_id"], "t": s_["title"][:90], "a": s_["artist"][:60],
+                            "c": s_["creator"][:30], "bpm": round(s_["bpm"], 1), "len": int(s_["length"]),
+                            "st": round(max((d["stars"] for d in std), default=0.0), 2), "g": name,
+                            "p": s_["plays"], "s": s_["status"][:8]})
+                break
+            if len(out) >= size:
+                break
+    return out
+
+
+
+
 
 def save_cover(raw: bytes | None, dest: Path) -> bool:
     if not raw:
@@ -421,6 +494,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--max-bpm", type=float, default=300, help="skip faster songs (default 300)")
     ap.add_argument("--out", "-o", default="build/downloads", help="download + cache folder")
     ap.add_argument("--source", choices=["auto", "osu", "archive"], default="auto")
+    ap.add_argument("--catalog", type=int, default=0, help="also build a metadata catalog of ~N songs (no downloads)")
+    ap.add_argument("--catalog-out", default="game/data/catalog.json")
     args = ap.parse_args(argv)
 
     lookup = {k.lower(): (k, v) for k, v in GENRES.items()}
@@ -442,6 +517,14 @@ def main(argv: list[str] | None = None) -> int:
         index = {}
     manifest: list[dict] = []
     start = time.monotonic()
+
+    if args.catalog > 0:
+        cat = build_catalog(genres, args, args.catalog)
+        Path(args.catalog_out).parent.mkdir(parents=True, exist_ok=True)
+        Path(args.catalog_out).write_text(json.dumps({"version": 1, "songs": cat}, ensure_ascii=False, separators=(",", ":")))
+        log(f"catalog: {len(cat)} song(s) -> {args.catalog_out}")
+        if args.limit <= 0:
+            return 0
 
     if args.source in ("auto", "osu"):
         log(f"osu! mirrors: genres={[g for g, _ in genres]} bpm={args.min_bpm:.0f}-{args.max_bpm:.0f} limit={args.limit}")

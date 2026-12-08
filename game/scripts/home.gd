@@ -37,10 +37,14 @@ func _ready() -> void:
 	var logo := UI.icon("prism_brand", 72, P.MAGENTA)
 	logo.set("line_width", 2.6)
 	brand.add_child(logo)
-	var title := UI.label("P R I S M", 72, P.CYAN)
+	var title := UI.label("PRISM", 76, P.ICE)
+	title.add_theme_font_override("font", UI.display_font(14))
 	brand.add_child(title)
 	left.add_child(UI.label("Aim the light. Ride the beat.", 22, P.STEEL))
 	left.add_child(_rank_card())
+	var recent := _recent_row()
+	if recent != null:
+		left.add_child(recent)
 
 	# Right: action pills
 	var pills := VBoxContainer.new()
@@ -95,6 +99,56 @@ func _pill(icon_name: String, text: String, hint: String, accent: Color, big: bo
 	if hint != "":
 		col.add_child(UI.label(hint, 14, P.STEEL))
 	return b
+
+
+## "Jump back in": covers of the last maps played; tap one to open it in Maps.
+func _recent_row() -> Control:
+	var hist: Array = ProfileManager.active().get("history", [])
+	var seen := {}
+	var items: Array = []
+	for h in hist:
+		var id: String = h.get("map_id", "")
+		if id == "" or seen.has(id):
+			continue
+		seen[id] = true
+		for sng in SongLibrary.songs:
+			if sng["id"] == id:
+				items.append(sng)
+				break
+		if items.size() >= 5:
+			break
+	if items.is_empty():
+		return null
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 8)
+	v.add_child(UI.section_title("Jump back in"))
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 12)
+	v.add_child(row)
+	for sng in items:
+		var b := Button.new()
+		b.focus_mode = Control.FOCUS_NONE
+		b.custom_minimum_size = Vector2(92, 118)
+		b.tooltip_text = "%s [%s]" % [sng["title"], sng["version"]]
+		for st in ["normal", "hover", "pressed", "hover_pressed"]:
+			b.add_theme_stylebox_override(st, StyleBoxEmpty.new())
+		var col := VBoxContainer.new()
+		col.set_anchors_preset(Control.PRESET_FULL_RECT)
+		col.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		col.add_theme_constant_override("separation", 4)
+		b.add_child(col)
+		col.add_child(UI.song_cover(sng, 92, 16))
+		var t := UI.label(String(sng["title"]), 12, P.STEEL)
+		t.clip_text = true
+		t.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		t.custom_minimum_size = Vector2(92, 0)
+		col.add_child(t)
+		var sid: String = sng["id"]
+		b.pressed.connect(func() -> void:
+			SongLibrary.select_id(sid)
+			shell.go("maps"))
+		row.add_child(b)
+	return v
 
 
 func _rank_card() -> PanelContainer:

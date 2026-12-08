@@ -1,6 +1,23 @@
 {
   "public": [
     {
+      "version": "Prism Release 4",
+      "date": "2026-12-08",
+      "notes": [
+        "Four difficulties per song: Easy, Medium, Hard and Tech. Tech maps use off-grid notes, slider repeats and tricky rhythms.",
+        "Long notes: hold the cursor on the beam until it ends. Long sliders become hold notes.",
+        "Settings presets: Balanced, Pro Trackpad, Joystick Aim / Steer, Direct Touch Casual, Minimal, Max Visuals and Battery Saver. You can also save your own.",
+        "Joystick and sensitivity are easier to find: a Controls button in Song Select and quick settings in the pause menu.",
+        "Menus now scroll properly by dragging anywhere, even over buttons and rows.",
+        "Online Hub Library: a catalog of about 500 songs across 14 genres, with paging and 'Download next 10'.",
+        "Achievements (22) and a device Hall of Fame leaderboard.",
+        "Hidden (HD, +6% PP) and Mirror (MR) mods.",
+        "New visuals: Starfield Warp, Aurora and Hex Grid layers; Circle and Hexagon notes; Ring and Crosshair cursors; Shockwave hit effect.",
+        "A crisper Click hit sound, menu tap sounds and a new menu music loop.",
+        "Loading screen, the Inter typeface, softer depth, animated transitions and a 'Jump back in' row on Home."
+      ]
+    },
+    {
       "version": "Prism Release 3",
       "date": "2026-12-07",
       "notes": [

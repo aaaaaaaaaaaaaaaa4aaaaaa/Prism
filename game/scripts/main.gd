@@ -29,6 +29,19 @@ var current: Control = null
 var current_name := ""
 var game: Node = null
 var _last_song: Dictionary = {}
+var _menu_music: AudioStreamPlayer
+var _music_tween: Tween
+var _loading: CanvasLayer = null
+
+const TIPS := [
+	"Tip: drag anywhere in Trackpad mode, your finger never covers the grid.",
+	"Tip: the Side Joystick lives in Settings > Controls, or tap Controls in Song Select.",
+	"Tip: Tech maps use off-grid notes and tricky rhythms. Try them once Hard feels easy.",
+	"Tip: hold notes need you to keep the cursor on them until the beam ends.",
+	"Tip: presets in Settings switch your whole setup in one tap.",
+	"Tip: the Online Hub Library has hundreds of songs across 14 genres.",
+	"Tip: Hidden (HD) fades notes early for +6% PP.",
+]
 var _last_mods: Dictionary = {}
 
 
@@ -37,7 +50,119 @@ func _ready() -> void:
 	get_tree().set_quit_on_go_back(false)
 	_build_background()
 	_build_ui()
+	_build_music()
 	go("home")
+	_run_loading_screen()
+
+
+# ------------------------------------------------------------------ loading screen
+
+func _run_loading_screen() -> void:
+	_loading = CanvasLayer.new()
+	_loading.layer = 50
+	add_child(_loading)
+	var root := Control.new()
+	root.set_anchors_preset(Control.PRESET_FULL_RECT)
+	root.theme = UI.make_theme()
+	root.mouse_filter = Control.MOUSE_FILTER_STOP
+	_loading.add_child(root)
+	var bg := ColorRect.new()
+	bg.color = P.VOID
+	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
+	root.add_child(bg)
+	var cc := CenterContainer.new()
+	cc.set_anchors_preset(Control.PRESET_FULL_RECT)
+	root.add_child(cc)
+	var v := VBoxContainer.new()
+	v.alignment = BoxContainer.ALIGNMENT_CENTER
+	v.add_theme_constant_override("separation", 14)
+	v.custom_minimum_size = Vector2(520, 0)
+	cc.add_child(v)
+	var logo := UI.icon("prism_brand", 132, P.MAGENTA)
+	logo.set("line_width", 1.0)
+	logo.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	v.add_child(logo)
+	var title := UI.label("PRISM", 54, P.ICE)
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	title.add_theme_constant_override("outline_size", 0)
+	v.add_child(title)
+	var bar := UI.progress(0.0, P.CYAN, 6)
+	v.add_child(bar)
+	var status := UI.label("Starting up...", 15, P.STEEL)
+	status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	v.add_child(status)
+	var tip := UI.label(TIPS[randi() % TIPS.size()], 14, Color(P.STEEL, 0.8))
+	tip.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	tip.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	v.add_child(tip)
+	# Gentle breathing glow on the logo while loading.
+	logo.pivot_offset = Vector2(66, 66)
+	var pulse := logo.create_tween().set_loops()
+	pulse.tween_property(logo, "scale", Vector2(1.06, 1.06), 0.8).set_trans(Tween.TRANS_SINE)
+	pulse.tween_property(logo, "scale", Vector2.ONE, 0.8).set_trans(Tween.TRANS_SINE)
+
+	var started := Time.get_ticks_msec()
+	var set_progress := func(val: float, text: String) -> void:
+		var tw := bar.create_tween()
+		tw.tween_property(bar, "value", val, 0.2)
+		status.text = text
+	set_progress.call(0.08, "Loading profiles...")
+	await get_tree().process_frame
+	set_progress.call(0.15, "Scanning song library...")
+	await SongLibrary.scan_async(func(p: float) -> void:
+		set_progress.call(0.15 + p * 0.65, "Scanning song library...  %d%%" % roundi(p * 100.0)))
+	if current_name == "home":
+		go("home")   # rebuild with the scanned library (Jump back in row)
+	set_progress.call(0.85, "Warming up shaders...")
+	for i in 4:
+		await get_tree().process_frame
+	set_progress.call(1.0, "%d maps ready" % SongLibrary.songs.size())
+	while Time.get_ticks_msec() - started < 1300:
+		await get_tree().process_frame
+	pulse.kill()
+	var out := root.create_tween()
+	out.tween_property(root, "modulate:a", 0.0, 0.45)
+	await out.finished
+	_loading.queue_free()
+	_loading = null
+	_update_music()
+
+
+# ------------------------------------------------------------------ menu music
+
+func _build_music() -> void:
+	_menu_music = AudioStreamPlayer.new()
+	var stream := load("res://audio/menu_loop.ogg") as AudioStreamOggVorbis
+	if stream:
+		stream.loop = true
+	_menu_music.stream = stream
+	_menu_music.volume_db = -60.0
+	add_child(_menu_music)
+	Settings.setting_changed.connect(func(key: String, _v: Variant) -> void:
+		if key == "audio/menu_music":
+			_update_music())
+
+
+## Menu music plays on menus, fades out in Song Select (previews) and in gameplay.
+func _update_music() -> void:
+	if _menu_music == null or _menu_music.stream == null or _loading != null:
+		return
+	var vol := float(Settings.get_value("audio/menu_music"))
+	var on := vol > 0.01 and current_name != "maps" and (game == null or not is_instance_valid(game))
+	if not on and not _menu_music.playing:
+		return
+	if _music_tween:
+		_music_tween.kill()
+	_music_tween = create_tween()
+	if on:
+		if not _menu_music.playing:
+			_menu_music.volume_db = -40.0
+			_menu_music.play()
+		_menu_music.stream_paused = false
+		_music_tween.tween_property(_menu_music, "volume_db", Settings.linear_to_db_safe(vol), 1.0)
+	elif _menu_music.playing:
+		_music_tween.tween_property(_menu_music, "volume_db", -50.0, 0.6)
+		_music_tween.tween_callback(func() -> void: _menu_music.stream_paused = true)
 
 
 func _build_background() -> void:
@@ -105,9 +230,13 @@ func go(screen_name: String) -> void:
 	top_bar.set_active(screen_name)
 	# The visual customizer renders its own preview; pause the menu background there.
 	_set_background_running(screen_name != "visuals")
+	# Slide-and-fade screen transition.
 	scr.modulate.a = 0.0
-	var tw := scr.create_tween()
-	tw.tween_property(scr, "modulate:a", 1.0, 0.18)
+	scr.position.y = 18.0
+	var tw := scr.create_tween().set_parallel()
+	tw.tween_property(scr, "modulate:a", 1.0, 0.22).set_ease(Tween.EASE_OUT)
+	tw.tween_property(scr, "position:y", 0.0, 0.28).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	_update_music()
 
 
 func _set_background_running(on: bool) -> void:
@@ -153,6 +282,7 @@ func start_game(song: Dictionary, mods: Dictionary) -> void:
 	game.exit_requested.connect(func() -> void: go("maps"))
 	game.retry_requested.connect(func() -> void: game.call("restart_run"))
 	add_child(game)
+	_update_music()
 
 
 func _end_game() -> void:

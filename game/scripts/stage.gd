@@ -36,7 +36,12 @@ var _cursor_material: ShaderMaterial
 var _cursor_image_material: ShaderMaterial
 var _cover: Texture2D = null
 var _pool: Array[MeshInstance3D] = []
+var _hold_box: BoxMesh
+var _hold_material: ShaderMaterial
+var _hold_pool: Array[MeshInstance3D] = []
 var _bursts: Array[CPUParticles3D] = []
+var _waves: Array = []          # [MeshInstance3D, age]
+var _wave_material: ShaderMaterial
 var _burst_i := 0
 var _hit_flash := 0.0
 var _miss_flash := 0.0
@@ -129,6 +134,10 @@ func _build() -> void:
 	_active_note_material = _note_material
 	for i in 32:
 		_pool.append(_new_note_mesh())
+	_hold_box = BoxMesh.new()
+	_hold_box.size = Vector3(NOTE_SIZE, NOTE_SIZE, 1.0)
+	_hold_material = ShaderMaterial.new()
+	_hold_material.shader = preload("res://shaders/hold.gdshader")
 
 	trail = MeshInstance3D.new()
 	trail.set_script(TrailScript)
@@ -148,6 +157,18 @@ func _build() -> void:
 
 	for i in 8:
 		_bursts.append(_make_burst())
+	_wave_material = ShaderMaterial.new()
+	_wave_material.shader = preload("res://shaders/shockwave.gdshader")
+	var wq := QuadMesh.new()
+	wq.size = Vector2(1, 1)
+	for i in 6:
+		var w := MeshInstance3D.new()
+		w.mesh = wq
+		w.material_override = _wave_material
+		w.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		w.visible = false
+		add_child(w)
+		_waves.append([w, 9.0])
 
 
 func _make_tunnel_mesh(sides: int, radius: float, z_far: float, z_near: float) -> ArrayMesh:
@@ -225,7 +246,7 @@ func apply_visuals() -> void:
 	env.glow_intensity = 0.9 * glow
 	tunnel.visible = bool(Settings.get_value("visuals/tunnel"))
 	_apply_skin()
-	for k in ["chevron", "rays", "nebula"]:
+	for k in ["chevron", "rays", "nebula", "stars", "aurora", "hexgrid"]:
 		backdrop_mat.set_shader_parameter(k, 1.0 if bool(Settings.get_value("visuals/" + k)) else 0.0)
 	# Image layer: the player's own background wins, else the song cover (if enabled).
 	var tint := Color(float(Settings.get_value("visuals/tint_r")), float(Settings.get_value("visuals/tint_g")),
@@ -263,7 +284,7 @@ func _apply_skin() -> void:
 	# Notes
 	var note_style := int(Settings.get_value("skin/note_style"))
 	var note_tex: Texture2D = null
-	if note_style == 5:
+	if note_style == Settings.NOTE_CUSTOM:
 		note_tex = Skins.texture(String(Settings.get_value("skin/note_image")))
 	var mat := _note_material
 	if note_tex != null:
@@ -271,8 +292,10 @@ func _apply_skin() -> void:
 		mat.set_shader_parameter("tex", note_tex)
 		mat.set_shader_parameter("tint", Color.WHITE)
 	else:
-		_note_material.set_shader_parameter("style", note_style if note_style < 5 else 0)
+		_note_material.set_shader_parameter("style", note_style if note_style < Settings.NOTE_CUSTOM else 0)
 		_note_material.set_shader_parameter("note_color", Settings.color("skin/note_color"))
+	_wave_material.set_shader_parameter("color", Settings.color("skin/grid_color"))
+	_hold_material.set_shader_parameter("note_color", Settings.color("skin/note_color"))
 	if mat != _active_note_material:
 		_active_note_material = mat
 		for child in get_children():
@@ -282,14 +305,14 @@ func _apply_skin() -> void:
 	var cur_style := int(Settings.get_value("skin/cursor_style"))
 	var cur_col := Settings.color("skin/cursor_color")
 	var cur_tex: Texture2D = null
-	if cur_style == 4:
+	if cur_style == Settings.CURSOR_CUSTOM:
 		cur_tex = Skins.texture(String(Settings.get_value("skin/cursor_image")))
 	if cur_tex != null:
 		_cursor_image_material.set_shader_parameter("tex", cur_tex)
 		_cursor_image_material.set_shader_parameter("tint", Color.WHITE)
 		cursor_mesh.material_override = _cursor_image_material
 	else:
-		_cursor_material.set_shader_parameter("style", cur_style if cur_style < 4 else 0)
+		_cursor_material.set_shader_parameter("style", cur_style if cur_style < Settings.CURSOR_CUSTOM else 0)
 		_cursor_material.set_shader_parameter("core_color", cur_col)
 		_cursor_material.set_shader_parameter("rim_color", Settings.color("skin/trail_color"))
 		cursor_mesh.material_override = _cursor_material
@@ -327,6 +350,36 @@ func release_note(m: MeshInstance3D) -> void:
 	_pool.append(m)
 
 
+func acquire_hold() -> MeshInstance3D:
+	var m: MeshInstance3D
+	if _hold_pool.is_empty():
+		m = MeshInstance3D.new()
+		m.mesh = _hold_box
+		m.material_override = _hold_material
+		m.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(m)
+	else:
+		m = _hold_pool.pop_back()
+	m.visible = true
+	return m
+
+
+func release_hold(m: MeshInstance3D) -> void:
+	if m == null:
+		return
+	m.visible = false
+	_hold_pool.append(m)
+
+
+## Hold body from z_head (nearer the camera) back to z_tail.
+func place_hold(m: MeshInstance3D, grid_pos: Vector2, z_head: float, z_tail: float, fade: float, active: bool) -> void:
+	var length := maxf(z_head - z_tail, 0.001)
+	m.position = Vector3(grid_pos.x, grid_pos.y, (z_head + z_tail) * 0.5)
+	m.scale = Vector3(1.0, 1.0, length)
+	m.set_instance_shader_parameter("fade", fade)
+	m.set_instance_shader_parameter("active", 1.0 if active else 0.0)
+
+
 func place_note(m: MeshInstance3D, grid_pos: Vector2, z: float, fade: float, flash: float, dir: Vector2 = Vector2.ZERO) -> void:
 	m.position = Vector3(grid_pos.x, grid_pos.y, z)
 	m.set_instance_shader_parameter("fade", fade)
@@ -339,10 +392,21 @@ func hit_fx(grid_pos: Vector2) -> void:
 	_hit_pulse = 1.0
 	if bool(Settings.get_value("display/fov_kick")):
 		_fov_kick = 1.0
-	var b := _bursts[_burst_i]
-	_burst_i = (_burst_i + 1) % _bursts.size()
-	b.position = Vector3(grid_pos.x, grid_pos.y, 0.05)
-	b.restart()
+	var effect := int(Settings.get_value("skin/hit_effect"))
+	if effect == 0 or effect == 2:
+		var b := _bursts[_burst_i]
+		_burst_i = (_burst_i + 1) % _bursts.size()
+		b.position = Vector3(grid_pos.x, grid_pos.y, 0.05)
+		b.restart()
+	if effect == 1 or effect == 2:
+		var oldest: Array = _waves[0]
+		for wv in _waves:
+			if float(wv[1]) > float(oldest[1]):
+				oldest = wv
+		oldest[1] = 0.0
+		var wm: MeshInstance3D = oldest[0]
+		wm.position = Vector3(grid_pos.x, grid_pos.y, 0.04)
+		wm.visible = true
 
 
 func miss_fx() -> void:
@@ -354,6 +418,15 @@ func miss_flash_amount() -> float:
 
 
 func update_fx(delta: float, t: float, bpm: float) -> void:
+	for wv in _waves:
+		if float(wv[1]) < 1.0:
+			wv[1] = float(wv[1]) + delta * 3.2
+			var wm: MeshInstance3D = wv[0]
+			var sc := 0.7 + float(wv[1]) * 1.6
+			wm.scale = Vector3(sc, sc, 1.0)
+			wm.set_instance_shader_parameter("age", float(wv[1]))
+			if float(wv[1]) >= 1.0:
+				wm.visible = false
 	_hit_flash = maxf(_hit_flash - delta * 5.0, 0.0)
 	_miss_flash = maxf(_miss_flash - delta * 3.0, 0.0)
 	_fov_kick = maxf(_fov_kick - delta * 7.0, 0.0)

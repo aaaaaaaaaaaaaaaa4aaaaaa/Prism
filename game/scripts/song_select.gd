@@ -154,8 +154,9 @@ func _build_inspector() -> Control:
 	scrub_row.add_child(_time_total)
 
 	# Mods (pre-run toggles)
-	var mods := HBoxContainer.new()
-	mods.add_theme_constant_override("separation", 8)
+	var mods := HFlowContainer.new()
+	mods.add_theme_constant_override("h_separation", 8)
+	mods.add_theme_constant_override("v_separation", 8)
 	v.add_child(mods)
 	_ranked_chip = UI.chip("RANKED", bool(Settings.get_value("play/ranked")), P.CYAN)
 	_ranked_chip.toggled.connect(func(on: bool) -> void:
@@ -178,6 +179,18 @@ func _build_inspector() -> Control:
 		_update_ctrl_chip())
 	mods.add_child(_ctrl_chip)
 	_update_ctrl_chip()
+	var hd := UI.chip("HD", bool(Settings.get_value("play/hidden")), P.CYAN)
+	hd.tooltip_text = "Hidden: notes fade out before they arrive (+6% PP)"
+	hd.toggled.connect(func(on: bool) -> void: Settings.set_value("play/hidden", on))
+	mods.add_child(hd)
+	var mr := UI.chip("MR", bool(Settings.get_value("play/mirror")), P.CYAN)
+	mr.tooltip_text = "Mirror: flips the map left to right"
+	mr.toggled.connect(func(on: bool) -> void: Settings.set_value("play/mirror", on))
+	mods.add_child(mr)
+	var ctl := UI.icon_button("controls", "Controls", 15, P.ICE, 44)
+	ctl.tooltip_text = "Joystick, sensitivity and control settings"
+	ctl.pressed.connect(func() -> void: shell.open_settings("controls"))
+	mods.add_child(ctl)
 
 	var play_row := HBoxContainer.new()
 	play_row.add_theme_constant_override("separation", 10)
@@ -674,6 +687,8 @@ func _play() -> void:
 		"no_fail": bool(Settings.get_value("play/no_fail")),
 		"speed": _speed(),
 		"control_mode": Settings.control_mode(),
+		"hidden": bool(Settings.get_value("play/hidden")),
+		"mirror": bool(Settings.get_value("play/mirror")),
 	})
 
 

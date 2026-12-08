@@ -221,19 +221,86 @@ func _fill_detail() -> void:
 	tabs.add_theme_constant_override("separation", 8)
 	_detail.add_child(tabs)
 	var group := ButtonGroup.new()
-	for i in 2:
-		var c := UI.chip(["Top Plays", "Recent Runs"][i], _tab == i, P.CYAN, 15)
+	var tab_names := ["Top Plays", "Recent Runs", "Achievements", "Hall of Fame"]
+	for i in tab_names.size():
+		var c := UI.chip(tab_names[i], _tab == i, P.CYAN, 15)
 		c.button_group = group
 		var idx := i
 		c.pressed.connect(func() -> void:
 			_tab = idx
 			_fill_detail())
 		tabs.add_child(c)
+	if _tab == 2:
+		_fill_achievements(p)
+		return
+	if _tab == 3:
+		_fill_hall_of_fame()
+		return
 	var rows: Array = ProfileManager.top_plays(p, 15) if _tab == 0 else p["history"]
 	if rows.is_empty():
 		_detail.add_child(UI.label("No runs yet — go play something!", 16, P.STEEL))
 	for i in rows.size():
 		_detail.add_child(_run_row(i + 1, rows[i]))
+
+
+func _fill_achievements(p: Dictionary) -> void:
+	var got: Dictionary = p.get("achievements", {})
+	_detail.add_child(UI.label("%d / %d unlocked" % [got.size(), ProfileManager.ACHIEVEMENTS.size()], 15, P.STEEL))
+	var grid := GridContainer.new()
+	grid.columns = 2
+	grid.add_theme_constant_override("h_separation", 10)
+	grid.add_theme_constant_override("v_separation", 10)
+	_detail.add_child(grid)
+	for id in ProfileManager.ACHIEVEMENTS:
+		var a: Array = ProfileManager.ACHIEVEMENTS[id]
+		var on := got.has(id)
+		var pc := PanelContainer.new()
+		pc.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		pc.add_theme_stylebox_override("panel", UI.accent_box(P.GOLD if on else P.STEEL, 0.12 if on else 0.04, 14, 0.7 if on else 0.2))
+		var h := HBoxContainer.new()
+		h.add_theme_constant_override("separation", 12)
+		pc.add_child(h)
+		var ic := UI.icon(a[2], 26, P.GOLD if on else Color(P.STEEL, 0.6))
+		ic.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		h.add_child(ic)
+		var v := VBoxContainer.new()
+		v.add_theme_constant_override("separation", -2)
+		v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		h.add_child(v)
+		v.add_child(UI.label(a[0], 17, P.ICE if on else P.STEEL))
+		var d := UI.label(a[1], 13, P.STEEL)
+		d.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		v.add_child(d)
+		if on:
+			v.add_child(UI.label("Unlocked %s" % Time.get_date_string_from_unix_time(int(got[id])), 11, P.GOLD))
+		grid.add_child(pc)
+
+
+func _fill_hall_of_fame() -> void:
+	_detail.add_child(UI.label("Every profile on this device, ranked by total PP.", 15, P.STEEL))
+	var rows := ProfileManager.hall_of_fame()
+	for i in rows.size():
+		var r: Dictionary = rows[i]
+		var pc := PanelContainer.new()
+		var sb := UI.glass_box(12, 0.6, 0.5 if r["is_active"] else 0.12)
+		sb.content_margin_top = 8
+		sb.content_margin_bottom = 8
+		pc.add_theme_stylebox_override("panel", sb)
+		var h := HBoxContainer.new()
+		h.add_theme_constant_override("separation", 12)
+		pc.add_child(h)
+		var medal := [P.GOLD, Color("c7cfdd"), Color("cd7f40")]
+		var rank := UI.label("#%d" % (i + 1), 20, medal[i] if i < 3 else P.STEEL)
+		rank.custom_minimum_size = Vector2(44, 0)
+		h.add_child(rank)
+		h.add_child(UI.avatar(r["name"], r["badge_color"], 36))
+		var nm := UI.label(r["name"], 18, P.ICE)
+		nm.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		h.add_child(nm)
+		h.add_child(UI.tier_badge(Rank.tier_info(float(r["total_pp"])), 13))
+		h.add_child(UI.label(UI.format_pp(float(r["total_pp"])), 17, P.ICE))
+		h.add_child(UI.label("%d plays  ·  %.1f%%  ·  %d achievements" % [r["plays"], float(r["best_accuracy"]) * 100.0, r["achievements"]], 13, P.STEEL))
+		_detail.add_child(pc)
 
 
 func _run_row(n: int, r: Dictionary) -> Control:
