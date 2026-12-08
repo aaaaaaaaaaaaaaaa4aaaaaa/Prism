@@ -8,12 +8,12 @@ const RING := [Vector2i(0, 0), Vector2i(1, 0), Vector2i(2, 0), Vector2i(2, 1),
 	Vector2i(2, 2), Vector2i(1, 2), Vector2i(0, 2), Vector2i(0, 1)]
 
 ## Same recipes as tools/osu_format.py DIFFICULTIES:
-## [name, min gap beats, min gap s, max notes/s, hold min beats (0 = none), approach ms, tech]
+## [name, min gap beats, min gap s, max notes/s, hold min beats (0 = none), approach ms, tech, hold min s]
 const DIFFS := [
-	["Easy", 1.0, 0.42, 3, 1.0, 950, false],
-	["Medium", 0.5, 0.22, 4, 1.0, 820, false],
-	["Hard", 0.25, 0.11, 8, 1.5, 700, false],
-	["Tech", 0.25, 0.10, 10, 2.0, 650, true],
+	["Easy", 1.0, 0.42, 3, 0.75, 950, false, 0.35],
+	["Medium", 0.5, 0.22, 4, 0.75, 820, false, 0.35],
+	["Hard", 0.25, 0.11, 8, 1.0, 700, false, 0.4],
+	["Tech", 0.25, 0.10, 10, 1.5, 650, true, 0.5],
 ]
 const TECH_PATTERNS := ["micro_spiral", "half_zigzag", "cross_jumps", "snake", "reversal"]
 
@@ -135,7 +135,7 @@ static func build_events(objects: Array, bpm: float, spec: Array) -> Array:
 		if typ & 8:
 			raw.append([t, minf(dur, 3.0) if hold_beats > 0.0 else 0.0])
 			continue
-		if typ & 2 and hold_beats > 0.0 and dur >= beat * hold_beats and not (tech and slides > 1):
+		if typ & 2 and hold_beats > 0.0 and dur >= maxf(beat * hold_beats, float(spec[7])) and not (tech and slides > 1):
 			raw.append([t, minf(dur, 4.0)])
 			continue
 		raw.append([t, 0.0])

@@ -128,12 +128,13 @@ def object_rows(osu: dict) -> list[int]:
 
 
 # Difficulty recipes shared with game/scripts/map_builder.gd:
-# (name, min gap in beats, min gap seconds, max notes/s, hold min beats (0 = no holds), approach ms, tech)
+# (name, min gap in beats, min gap seconds, max notes/s, hold min beats (0 = no holds), approach ms, tech,
+#  hold min seconds)
 DIFFICULTIES = [
-    ("Easy", 1.0, 0.42, 3, 1.0, 950, False),
-    ("Medium", 0.5, 0.22, 4, 1.0, 820, False),
-    ("Hard", 0.25, 0.11, 8, 1.5, 700, False),
-    ("Tech", 0.25, 0.10, 10, 2.0, 650, True),
+    ("Easy", 1.0, 0.42, 3, 0.75, 950, False, 0.35),
+    ("Medium", 0.5, 0.22, 4, 0.75, 820, False, 0.35),
+    ("Hard", 0.25, 0.11, 8, 1.0, 700, False, 0.4),
+    ("Tech", 0.25, 0.10, 10, 1.5, 650, True, 0.5),
 ]
 
 
@@ -142,7 +143,7 @@ def build_events(osu: dict, bpm: float, spec: tuple) -> list[tuple[float, float]
 
     Normal recipes keep slider *heads* (long sliders become hold notes).
     Tech also adds slider repeats/ends, for denser, irregular, technical rhythm."""
-    _, gap_beats, gap_s, nps, hold_beats, _, tech = spec
+    _, gap_beats, gap_s, nps, hold_beats, _, tech, hold_s = spec
     beat = 60.0 / max(bpm, 1.0)
     raw: list[tuple[float, float]] = []
     for o in osu["objects"]:
@@ -151,7 +152,7 @@ def build_events(osu: dict, bpm: float, spec: tuple) -> list[tuple[float, float]
         if typ & 8:  # spinner -> one hold at the centre-ish
             raw.append((t, min(dur, 3.0) if hold_beats else 0.0))
             continue
-        if typ & 2 and hold_beats and dur >= beat * hold_beats and not (tech and slides > 1):
+        if typ & 2 and hold_beats and dur >= max(beat * hold_beats, hold_s) and not (tech and slides > 1):
             raw.append((t, min(dur, 4.0)))
             continue
         raw.append((t, 0.0))
