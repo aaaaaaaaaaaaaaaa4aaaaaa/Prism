@@ -51,6 +51,11 @@ APK. In the app, go to **Online Hub → Library**. Filter by genre, tap
 Songs download on demand, which keeps the APK small. Putting all 500 inside
 it would make it around 1 GB.
 
+**Your own audio:** upload an `.mp3`, `.m4a` or `.mp4` to the
+[`songs/`](songs/) folder on GitHub (**Add file → Upload files**). The next
+build maps it in Easy, Medium, Hard and Tech. To set the title and artist,
+add `<file>.json` next to it (see `songs/README.md`).
+
 **On your phone:** open **Online Hub** in the app. Search, or tap a chip
 (Nightcore, Camellia, Breakcore, Speedcore, Anime), then tap **DOWNLOAD**. Prism
 fetches the `.osz` from a public osu! mirror, keeps only the audio and the

@@ -137,6 +137,14 @@ jobs:
         run: |
           python tools/generate_maps.py --input build/downloads --output game/beatmaps
 
+      - name: Map your own songs (songs/ folder)
+        continue-on-error: true
+        timeout-minutes: 20
+        run: |
+          if [ -d songs ]; then
+            python tools/generate_maps.py --input songs --output game/beatmaps
+          fi
+
       - name: List bundled beatmaps
         run: |
           echo "Beatmaps in the APK:"
