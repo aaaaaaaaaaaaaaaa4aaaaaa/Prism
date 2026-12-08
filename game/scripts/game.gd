@@ -11,6 +11,7 @@ const Sfx = preload("res://scripts/sfx.gd")
 const Rank = preload("res://scripts/RankCalculator.gd")
 const StageScript = preload("res://scripts/stage.gd")
 const JoystickScript = preload("res://scripts/joystick.gd")
+const Dev = preload("res://scripts/dev.gd")
 
 enum State { PREROLL, PLAYING, FINISHED }
 enum NoteState { PENDING, HIT, MISSED, HOLDING }
@@ -69,6 +70,13 @@ var _total_judgments := 0
 var _hold_mesh := {}     # note index -> MeshInstance3D
 var _hold_out := {}      # note index -> seconds the cursor has been off the hold
 var _hidden := false
+# Dev build: autoplay bot, clean HUD, start part-way through the song.
+var _auto := false
+var _clean := false
+var _start_s := 0.0
+var _auto_i := 0
+var _auto_from := Vector2.ZERO
+var _auto_from_t := -1.0
 
 var _music: AudioStreamPlayer
 var _hit_player: AudioStreamPlayer
@@ -104,7 +112,16 @@ func _ready() -> void:
 func _load_song() -> void:
 	var mirror := bool(mods.get("mirror", false))
 	_hidden = bool(mods.get("hidden", false))
+	if Dev.enabled():
+		_auto = bool(mods.get("auto", false))
+		_clean = bool(mods.get("clean", false))
+		var src: Array = song.get("notes", [])
+		var frac := clampf(float(mods.get("start_at", 0.0)), 0.0, 0.9)
+		if frac > 0.0 and not src.is_empty():
+			_start_s = maxf(0.0, float(src[-1]["t"]) * frac)
 	for n in song.get("notes", []):
+		if _start_s > 0.0 and float(n["t"]) < _start_s + 1.0:
+			continue
 		var nn: Dictionary = n.duplicate()
 		if mirror:
 			nn["x"] = 2.0 - float(nn["x"])
@@ -128,8 +145,16 @@ func _load_song() -> void:
 	_hit_half = 0.5 + float(Settings.get_value("controls/hitbox"))
 	_mode = int(mods.get("control_mode", Settings.control_mode()))
 	_bpm = maxf(float(song.get("bpm", 120.0)), 1.0)
-	var first_t: float = _notes[0]["t"] if not _notes.is_empty() else 2.0
-	_preroll = clampf(_approach + 1.2 * _speed - first_t, 0.8, 4.0)
+	_reset_preroll()
+
+
+## Count-in before the music starts: long enough for the first note's approach.
+func _reset_preroll() -> void:
+	var first_t: float = _notes[0]["t"] if not _notes.is_empty() else _start_s + 2.0
+	_preroll = clampf(_approach + 1.2 * _speed - (first_t - _start_s), 0.8, 4.0)
+	_auto_i = 0
+	_auto_from = Vector2.ZERO
+	_auto_from_t = _start_s - 1.0
 
 
 func _build_audio() -> void:
@@ -201,6 +226,10 @@ func _build_hud() -> void:
 		tags.append("HD")
 	if mods.get("mirror", false):
 		tags.append("MR")
+	if _auto:
+		tags.append("AUTO")
+	if _start_s > 0.0:
+		tags.append("FROM %d:%02d" % [int(_start_s) / 60, int(_start_s) % 60])
 	var title := UI.label("%s  ·  %s [%s]%s" % [song.get("title", ""), song.get("artist", ""),
 		song.get("version", ""), ("   " + " ".join(tags)) if not tags.is_empty() else ""], 15, P.STEEL)
 	info.add_child(title)
@@ -263,7 +292,7 @@ func _build_hud() -> void:
 	_joy = JoystickScript.new()
 	_joy.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_joy.configure()
-	_joy.visible = _mode == Settings.ControlMode.JOYSTICK
+	_joy.visible = _mode == Settings.ControlMode.JOYSTICK and not _auto
 	_hud.add_child(_joy)
 	_apply_hud_toggles()
 
@@ -276,13 +305,15 @@ func _apply_hud_toggles() -> void:
 	_counters_label.visible = bool(Settings.get_value("hud/counters"))
 	_progress.visible = bool(Settings.get_value("hud/progress"))
 	_health_bar.visible = _progress.visible
+	if _clean:
+		_hud.visible = false   # dev showcase: nothing but the tunnel (tap or Back pauses)
 
 
 # ---------------------------------------------------------------- timing
 
 func _audio_time() -> float:
 	if _state == State.PREROLL:
-		return -_preroll
+		return _start_s - _preroll
 	if _music.stream == null:
 		return _clock
 	if not _music.playing:
@@ -307,9 +338,10 @@ func _process(delta: float) -> void:
 		if _preroll <= 0.0:
 			_preroll = 0.0
 			_state = State.PLAYING
-			_last_audio_time = 0.0
+			_last_audio_time = _start_s
+			_clock = _start_s
 			if _music.stream != null:
-				_music.play(0.0)
+				_music.play(_start_s)
 	if _state == State.PLAYING:
 		_clock += sd
 	var t := _song_time()
@@ -330,6 +362,10 @@ func _process(delta: float) -> void:
 
 
 func _update_cursor(delta: float) -> void:
+	if _auto:
+		_cursor = _auto_target(_song_time())
+		stage.set_cursor(_cursor, delta)
+		return
 	var sens := Settings.sensitivity()
 	if _mode == Settings.ControlMode.DIRECT and _has_direct_target:
 		_cursor = _cursor.lerp(_direct_target, 1.0 - exp(-delta * 45.0))
@@ -345,6 +381,29 @@ func _update_cursor(delta: float) -> void:
 		_pad_was_active = v != Vector2.ZERO
 	_cursor = _cursor.clamp(Vector2(-CURSOR_LIMIT, -CURSOR_LIMIT), Vector2(CURSOR_LIMIT, CURSOR_LIMIT))
 	stage.set_cursor(_cursor, delta)
+
+
+## Autoplay bot: glide from the last note to the next one with an eased curve,
+## arriving a little early, and sit on hold notes until their beam ends.
+func _auto_target(t: float) -> Vector2:
+	for idx in _active:
+		if _note_state[idx] == NoteState.HOLDING:
+			var hn: Dictionary = _notes[idx]
+			_auto_from = _note_pos(hn)
+			_auto_from_t = float(hn["t"]) + float(hn.get("h", 0.0))
+			return _auto_from
+	while _auto_i < _notes.size() and _note_state[_auto_i] != NoteState.PENDING:
+		_auto_i += 1
+	if _auto_i >= _notes.size():
+		return _cursor.lerp(Vector2.ZERO, 0.02)
+	var n: Dictionary = _notes[_auto_i]
+	var span := maxf(float(n["t"]) - _auto_from_t, 0.001)
+	var k := clampf((t - _auto_from_t) / span / 0.8, 0.0, 1.0)
+	return _auto_from.lerp(_note_pos(n), k * k * (3.0 - 2.0 * k))
+
+
+static func _note_pos(n: Dictionary) -> Vector2:
+	return Vector2(float(n["x"]) - 1.0, float(n["y"]) - 1.0)
 
 
 ## Position response maps stick deflection onto the grid (centre = middle cell);
@@ -378,7 +437,7 @@ func _update_notes(t: float) -> void:
 		var npos := Vector2(float(n["x"]) - 1.0, float(n["y"]) - 1.0)
 		var on_note := absf(_cursor.x - npos.x) <= _hit_half and absf(_cursor.y - npos.y) <= _hit_half
 		if _note_state[idx] == NoteState.PENDING and _state == State.PLAYING:
-			if dt >= -EARLY_TOLERANCE and on_note:
+			if dt >= (0.0 if _auto else -EARLY_TOLERANCE) and on_note:
 				_register_hit(idx, dt, npos)
 			elif dt > _hit_window:
 				_register_miss(idx)
@@ -469,6 +528,8 @@ func _clear_notes() -> void:
 
 
 func _register_hit(idx: int, dt: float, npos: Vector2) -> void:
+	_auto_from = npos
+	_auto_from_t = float(_notes[idx]["t"])
 	_note_state[idx] = NoteState.HOLDING if float(_notes[idx].get("h", 0.0)) > 0.0 else NoteState.HIT
 	var late := absf(dt)
 	var value := 300
@@ -504,6 +565,8 @@ func _register_hit(idx: int, dt: float, npos: Vector2) -> void:
 
 
 func _register_miss(idx: int) -> void:
+	_auto_from = _note_pos(_notes[idx])
+	_auto_from_t = float(_notes[idx]["t"])
 	_note_state[idx] = NoteState.MISSED
 	_judged += 1
 	_counts["miss"] += 1
@@ -610,6 +673,11 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	if _paused or _state == State.FINISHED:
 		return
+	if _auto:
+		# The bot steers; a tap just pauses (handy when the HUD is hidden).
+		if event is InputEventScreenTouch and event.pressed:
+			_pause()
+		return
 	match _mode:
 		Settings.ControlMode.TRACKPAD:
 			if event is InputEventScreenDrag:
@@ -685,8 +753,7 @@ func restart_run() -> void:
 	_music.volume_db = Settings.music_db()
 	_clock = 0.0
 	_last_audio_time = -100.0
-	var first_t: float = _notes[0]["t"] if not _notes.is_empty() else 2.0
-	_preroll = clampf(_approach + 1.2 * _speed - first_t, 0.8, 4.0)
+	_reset_preroll()
 	_state = State.PREROLL
 	_paused = false
 	for o in [_pause_overlay, _results_overlay]:
@@ -793,14 +860,17 @@ func _finish() -> void:
 	_state = State.FINISHED
 	var acc := _accuracy()
 	var hits := int(_counts["perfect"]) + int(_counts["great"]) + int(_counts["ok"])
-	var summary: Dictionary = ProfileManager.record_run({
+	var run := {
 		"map_id": song.get("id", ""), "title": song.get("title", ""), "artist": song.get("artist", ""),
 		"version": song.get("version", ""), "stars": float(song.get("difficulty", 1.0)),
 		"accuracy": acc, "score": _score, "max_combo": _max_combo, "total_notes": _total_judgments, "hidden": _hidden,
 		"holds_completed": int(_counts["hold"]), "genre": song.get("genre", ""),
 		"hits": hits, "misses": int(_counts["miss"]), "failed": _failed,
 		"ranked": bool(mods.get("ranked", true)), "no_fail": bool(mods.get("no_fail", false)), "speed": _speed,
-	})
+	}
+	# Autoplay and part-song runs are showcase runs: scored on screen, never saved.
+	var showcase := _auto or _start_s > 0.0
+	var summary: Dictionary = ProfileManager.preview_run(run) if showcase else ProfileManager.record_run(run)
 	SongLibrary.last_result = summary
 	if not _failed:
 		var tw := create_tween()
@@ -872,7 +942,10 @@ func _show_results(summary: Dictionary, acc: float) -> void:
 	rrow.add_child(UI.label("%s  (%+.1f)" % [UI.format_pp(float(summary["new_total"])), delta], 18, P.ICE))
 	rrow.add_child(UI.spacer())
 	var ranked: bool = summary["ranked"]
-	rrow.add_child(UI.label("RANKED" if ranked else "CASUAL — not counted", 14, P.CYAN if ranked else P.STEEL))
+	var rank_text := "RANKED" if ranked else "CASUAL — not counted"
+	if summary.get("preview", false):
+		rank_text = "SHOWCASE (autoplay / part-song) — not saved"
+	rrow.add_child(UI.label(rank_text, 14, P.GOLD if summary.get("preview", false) else (P.CYAN if ranked else P.STEEL)))
 	var start_v := float(old_tier["progress"]) if int(old_tier["index"]) == int(new_tier["index"]) else 0.0
 	var bar := UI.progress(start_v, new_tier["color"], 10)
 	rv.add_child(bar)

@@ -5,6 +5,7 @@ extends Control
 
 const UI = preload("res://scripts/ui_theme.gd")
 const P = preload("res://scripts/palette.gd")
+const Dev = preload("res://scripts/dev.gd")
 const Rank = preload("res://scripts/RankCalculator.gd")
 
 const FILTERS := ["All", "Favorites", "Downloaded", "Bundled"]
@@ -191,6 +192,8 @@ func _build_inspector() -> Control:
 	ctl.tooltip_text = "Joystick, sensitivity and control settings"
 	ctl.pressed.connect(func() -> void: shell.open_settings("controls"))
 	mods.add_child(ctl)
+	if Dev.enabled():
+		_add_dev_chips(mods)
 
 	var play_row := HBoxContainer.new()
 	play_row.add_theme_constant_override("separation", 10)
@@ -689,7 +692,30 @@ func _play() -> void:
 		"control_mode": Settings.control_mode(),
 		"hidden": bool(Settings.get_value("play/hidden")),
 		"mirror": bool(Settings.get_value("play/mirror")),
-	})
+	}.merged(Dev.run_mods()))
+
+
+## Dev build only: autoplay bot, clean (HUD-less) showcase and start point.
+func _add_dev_chips(parent: Control) -> void:
+	var gold := P.GOLD
+	var auto := UI.chip("AUTO", Dev.auto_play, gold)
+	auto.tooltip_text = "Autoplay: a perfect bot plays the map (never saved)"
+	auto.toggled.connect(func(on: bool) -> void: Dev.auto_play = on)
+	parent.add_child(auto)
+	var clean := UI.chip("CLEAN", Dev.clean_hud, gold)
+	clean.tooltip_text = "Hide the whole HUD for recordings (tap or Back pauses)"
+	clean.toggled.connect(func(on: bool) -> void: Dev.clean_hud = on)
+	parent.add_child(clean)
+	var start := UI.chip("", true, gold)
+	start.toggle_mode = false
+	var label_start := func() -> void:
+		start.text = "FROM START" if Dev.start_at <= 0.0 else "FROM %d%%" % roundi(Dev.start_at * 100.0)
+	label_start.call()
+	start.tooltip_text = "Start the run part-way into the song"
+	start.pressed.connect(func() -> void:
+		Dev.next_start_step()
+		label_start.call())
+	parent.add_child(start)
 
 
 func _on_library_changed() -> void:

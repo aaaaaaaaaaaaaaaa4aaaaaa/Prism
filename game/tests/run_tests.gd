@@ -41,6 +41,10 @@ func _initialize() -> void:
 	test_skins()
 	test_presets()
 	test_achievements()
+	# Scene-level tests need autoloads and _ready() to have run: wait a couple of frames.
+	await process_frame
+	await process_frame
+	test_dev_autoplay()
 	print("\nPrism tests: %d passed, %d failed" % [passed, failed])
 	quit(1 if failed > 0 else 0)
 
@@ -467,3 +471,76 @@ func test_achievements() -> void:
 	pm.free()
 	for f in [path, path + ".bak", path + ".tmp"]:
 		DirAccess.remove_absolute(f)
+
+
+# ------------------------------------------------------------------ dev build
+
+## Runs a whole map with the autoplay bot (frame by frame, no audio) and checks it
+## hits every note and holds every beam, without saving anything to the profile.
+func _autoplay(folder: String, extra: Dictionary) -> Node:
+	var lib = root.get_node("SongLibrary")
+	var song: Dictionary = lib.read_song(folder)
+	song["audio_path"] = ""          # no audio: the game falls back to its own clock
+	var game = load("res://scenes/game.tscn").instantiate()
+	game.song = song
+	game.mods = {"ranked": true, "speed": 1.0, "auto": true}.merged(extra, true)
+	root.add_child(game)
+	var finished: int = game.State.FINISHED
+	for i in 60 * 400:
+		game._process(1.0 / 60.0)
+		if int(game.get("_state")) == finished:
+			break
+	return game
+
+
+func test_dev_autoplay() -> void:
+	group("dev build: autoplay")
+	const Dev = preload("res://scripts/dev.gd")
+	ProjectSettings.set_setting("prism/dev_force", false)
+	check(not Dev.enabled(), "dev tools are off in the normal build")
+	check(Dev.run_mods().is_empty(), "normal build passes no dev mods")
+	ProjectSettings.set_setting("prism/dev_force", true)
+	check(Dev.enabled(), "dev tools on with the dev feature")
+	var pm = root.get_node("ProfileManager")
+	var plays_before := int(pm.active().get("play_count", 0))
+	for folder in ["res://beatmaps/starter_track_hard", "res://beatmaps/starter_track_tech"]:
+		var game := _autoplay(folder, {})
+		var counts: Dictionary = game.get("_counts")
+		var notes: Array = game.get("_notes")
+		check(int(game.get("_state")) == int(game.State.FINISHED), "%s: autoplay run finishes" % folder.get_file())
+		check(int(counts["miss"]) == 0, "%s: autoplay never misses (%d misses)" % [folder.get_file(), int(counts["miss"])])
+		check(int(counts["perfect"]) + int(counts["great"]) + int(counts["ok"]) == notes.size(), "%s: every note hit" % folder.get_file())
+		check(int(counts["hold"]) == int(counts["hold_total"]), "%s: every hold completed" % folder.get_file())
+		check(int(counts["perfect"]) >= notes.size() * 0.95, "%s: autoplay is (almost) all PERFECT" % folder.get_file())
+		game.queue_free()
+	check(int(pm.active().get("play_count", 0)) == plays_before, "autoplay runs are never saved to the profile")
+	var full: Array = root.get_node("SongLibrary").read_song("res://beatmaps/starter_track_hard")["notes"]
+	var half := _autoplay("res://beatmaps/starter_track_hard", {"start_at": 0.5})
+	var hn: Array = half.get("_notes")
+	check(hn.size() < full.size() and float(hn[0]["t"]) >= float(full[-1]["t"]) * 0.5, "start point skips the first half")
+	check(int((half.get("_counts") as Dictionary)["miss"]) == 0, "part-song autoplay still hits everything")
+	half.queue_free()
+	var drawer = load("res://scenes/settings_drawer.tscn").instantiate()
+	root.add_child(drawer)
+	check((drawer.get("_headers") as Dictionary).has("dev"), "Developer section in settings")
+	var dev_rows := 0
+	for r in drawer.get("_rows"):
+		if r["section"] == "dev":
+			dev_rows += 1
+	check(dev_rows >= 6, "Developer section has its tools (%d rows)" % dev_rows)
+	drawer.queue_free()
+	var sel = load("res://scenes/song_select.tscn").instantiate()
+	root.add_child(sel)
+	var chip_texts: Array = []
+	for b in sel.find_children("*", "Button", true, false):
+		chip_texts.append((b as Button).text)
+	check("AUTO" in chip_texts and "CLEAN" in chip_texts and "FROM START" in chip_texts, "dev chips in Song Select")
+	sel.queue_free()
+	ProjectSettings.set_setting("prism/dev_force", false)
+	var sel2 = load("res://scenes/song_select.tscn").instantiate()
+	root.add_child(sel2)
+	var plain: Array = []
+	for b in sel2.find_children("*", "Button", true, false):
+		plain.append((b as Button).text)
+	check(not ("AUTO" in plain), "no dev chips in the normal build")
+	sel2.queue_free()

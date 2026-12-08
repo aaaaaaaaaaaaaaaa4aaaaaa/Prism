@@ -293,6 +293,32 @@ func record_run(run: Dictionary) -> Dictionary:
 	}
 
 
+## Scores a run like record_run but saves nothing (dev build autoplay / showcase runs).
+func preview_run(run: Dictionary) -> Dictionary:
+	var grade := Rank.grade_for(float(run["accuracy"]), int(run["misses"]), bool(run.get("failed", false)))
+	var pp := Rank.play_pp(float(run["stars"]), float(run["accuracy"]), int(run["max_combo"]),
+		int(run["total_notes"]), grade, float(run.get("speed", 1.0)), bool(run.get("no_fail", false)),
+		bool(run.get("failed", false)), bool(run.get("hidden", false)))
+	var total := float(active().get("total_pp", 0.0))
+	var tier := Rank.tier_info(total)
+	return {
+		"unlocked": [], "pp": pp, "grade": grade, "ranked": false, "new_best": false, "pp_improved": false,
+		"old_total": total, "new_total": total, "old_tier": tier, "new_tier": tier, "tier_up": false,
+		"preview": true,
+	}
+
+
+## Unlocks every achievement on the active profile (dev build). Returns how many were new.
+func unlock_all() -> int:
+	var n := 0
+	for id in ACHIEVEMENTS:
+		if unlock(id, false):
+			n += 1
+	save()
+	profiles_changed.emit()
+	return n
+
+
 ## Unlocks achievements earned by this run. Returns the newly unlocked names.
 func _check_achievements(p: Dictionary, run: Dictionary, grade: String, tier: Dictionary) -> Array:
 	var failed := bool(run.get("failed", false))

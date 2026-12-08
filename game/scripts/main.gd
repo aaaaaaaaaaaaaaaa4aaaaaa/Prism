@@ -6,6 +6,7 @@ const UI = preload("res://scripts/ui_theme.gd")
 const P = preload("res://scripts/palette.gd")
 const StageScript = preload("res://scripts/stage.gd")
 const TopBarScript = preload("res://scripts/top_bar.gd")
+const Dev = preload("res://scripts/dev.gd")
 const GameScene := preload("res://scenes/game.tscn")
 const DrawerScene := preload("res://scenes/settings_drawer.tscn")
 const SCREENS := {
@@ -32,6 +33,7 @@ var _last_song: Dictionary = {}
 var _menu_music: AudioStreamPlayer
 var _music_tween: Tween
 var _loading: CanvasLayer = null
+var _fps_label: Label = null
 
 const TIPS := [
 	"Tip: drag anywhere in Trackpad mode, your finger never covers the grid.",
@@ -51,6 +53,8 @@ func _ready() -> void:
 	_build_background()
 	_build_ui()
 	_build_music()
+	if Dev.enabled():
+		_build_fps_overlay()
 	go("home")
 	_run_loading_screen()
 
@@ -126,6 +130,28 @@ func _run_loading_screen() -> void:
 	_loading.queue_free()
 	_loading = null
 	_update_music()
+
+
+# ------------------------------------------------------------------ dev overlay
+
+func _build_fps_overlay() -> void:
+	var layer := CanvasLayer.new()
+	layer.layer = 100
+	add_child(layer)
+	_fps_label = UI.label("", 14, P.GOLD)
+	_fps_label.position = Vector2(10, 6)
+	_fps_label.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.8))
+	_fps_label.add_theme_constant_override("outline_size", 4)
+	_fps_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	layer.add_child(_fps_label)
+
+
+func _process(delta: float) -> void:
+	if _fps_label == null:
+		return
+	_fps_label.visible = Dev.show_fps
+	if Dev.show_fps:
+		_fps_label.text = "%d FPS  ·  %.1f ms" % [Engine.get_frames_per_second(), delta * 1000.0]
 
 
 # ------------------------------------------------------------------ menu music

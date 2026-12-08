@@ -4,6 +4,7 @@ extends Control
 
 const UI = preload("res://scripts/ui_theme.gd")
 const P = preload("res://scripts/palette.gd")
+const Dev = preload("res://scripts/dev.gd")
 const Sfx = preload("res://scripts/sfx.gd")
 
 const CAL_BEATS := 16
@@ -87,7 +88,7 @@ func _ready() -> void:
 	_content.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_content.add_theme_constant_override("separation", 8)
 	_scroll.add_child(_content)
-	for sec in Settings.SECTIONS:
+	for sec in _sections():
 		_build_section(sec)
 
 	_cal_player = AudioStreamPlayer.new()
@@ -103,6 +104,14 @@ func _ready() -> void:
 		_jump_to.call_deferred(start_section)
 
 
+## Settings sections, plus the Developer section in the dev build.
+func _sections() -> Array:
+	var out: Array = Settings.SECTIONS.duplicate()
+	if Dev.enabled():
+		out.append({"id": "dev", "title": "Developer", "icon": "info"})
+	return out
+
+
 func _build_rail() -> Control:
 	var pc := PanelContainer.new()
 	pc.add_theme_stylebox_override("panel", UI.flat_box(Color(P.VOID, 0.6)))
@@ -111,7 +120,7 @@ func _build_rail() -> Control:
 	v.add_theme_constant_override("separation", 6)
 	pc.add_child(v)
 	v.add_child(UI.spacer(false))
-	for sec in Settings.SECTIONS:
+	for sec in _sections():
 		var b := UI.icon_button(sec["icon"], "", 22, P.ICE, 64)
 		b.tooltip_text = sec["title"]
 		b.add_theme_stylebox_override("normal", StyleBoxEmpty.new())
@@ -165,6 +174,8 @@ func _build_section(sec: Dictionary) -> void:
 	if id == "skin":
 		_add_row(_action_row("Skins, Cursors & Backgrounds", "Import images, pick presets and watch the live preview.", "OPEN", Color("a54bff"),
 			func() -> void: shell.go("visuals")), "skins custom cursor notes background image import preview", id)
+	if id == "dev":
+		_build_dev_rows(id)
 	if id == "profile":
 		_add_row(_action_row("Profile Switcher & Creator", "Create, switch, rename or delete local profiles.", "OPEN", P.CYAN,
 			func() -> void: shell.go("profiles")), "profile switch create rename delete", id)
@@ -175,6 +186,60 @@ func _build_section(sec: Dictionary) -> void:
 		_add_row(_action_row("Reset Scores", "Erase the active profile's scores, PP and history.", "RESET", P.CRIMSON,
 			func() -> void: UI.confirm(self, "Reset scores for %s?" % ProfileManager.active()["name"], "Best scores, PP, rank and run history of this profile are erased. This cannot be undone.", "Erase", func() -> void: ProfileManager.reset_scores(ProfileManager.active()["id"]))),
 			"reset scores pp history erase", id)
+
+
+func _build_dev_rows(id: String) -> void:
+	var info := Dev.build_info()
+	var built := "Local build" if info.is_empty() else "Build #%s  ·  commit %s" % [info.get("run", "?"), String(info.get("commit", "?")).left(7)]
+	var pc := _row_panel()
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 2)
+	pc.add_child(v)
+	v.add_child(UI.label("Prism Dev  ·  v%s" % ProjectSettings.get_setting("application/config/version", ""), 18, P.GOLD))
+	v.add_child(UI.label(built + "  ·  same game as Prism.apk, plus these tools", 13, P.STEEL))
+	_add_row(pc, "developer dev build version commit", id)
+	_add_row(_dev_toggle("Autoplay", "A perfect bot plays every run. Runs are never saved.",
+		func() -> bool: return Dev.auto_play, func(on: bool) -> void: Dev.auto_play = on),
+		"developer autoplay auto bot showcase", id)
+	_add_row(_dev_toggle("Clean HUD", "Hide the whole HUD for recordings. Tap or Back pauses.",
+		func() -> bool: return Dev.clean_hud, func(on: bool) -> void: Dev.clean_hud = on),
+		"developer clean hud hide showcase record", id)
+	_add_row(_dev_toggle("FPS Overlay", "Frame rate and frame time in the top-left corner.",
+		func() -> bool: return Dev.show_fps, func(on: bool) -> void: Dev.show_fps = on),
+		"developer fps frame rate performance overlay", id)
+	_add_row(_action_row("Start Point", "Runs begin part-way into the song (also on the FROM chip in Song Select).",
+		"FROM START" if Dev.start_at <= 0.0 else "FROM %d%%" % roundi(Dev.start_at * 100.0), P.GOLD, func() -> void: pass),
+		"developer start point seek practice", id)
+	var start_btn := _last_action_button(id)
+	start_btn.pressed.connect(func() -> void:
+		Dev.next_start_step()
+		start_btn.text = "FROM START" if Dev.start_at <= 0.0 else "FROM %d%%" % roundi(Dev.start_at * 100.0))
+	_add_row(_action_row("Unlock All Achievements", "Unlock every achievement on the active profile, for screenshots.", "UNLOCK", P.GOLD,
+		func() -> void: UI.confirm(self, "Unlock all achievements?", "Every achievement on %s is marked as earned. Reset Scores clears them again." % ProfileManager.active().get("name", ""), "Unlock", func() -> void: ProfileManager.unlock_all())),
+		"developer unlock achievements all", id)
+
+
+## The button of the row most recently added to a section.
+func _last_action_button(section: String) -> Button:
+	for i in range(_rows.size() - 1, -1, -1):
+		if _rows[i]["section"] == section:
+			var found := (_rows[i]["node"] as Node).find_children("*", "Button", true, false)
+			if not found.is_empty():
+				return found[-1]
+	return null
+
+
+func _dev_toggle(title: String, desc: String, getter: Callable, setter: Callable) -> Control:
+	var row := _action_row(title, desc, "", P.GOLD, func() -> void: pass)
+	var b: Button = row.find_children("*", "Button", true, false)[-1]
+	var paint := func() -> void:
+		b.text = "ON" if getter.call() else "OFF"
+		b.modulate = Color.WHITE if getter.call() else Color(1, 1, 1, 0.55)
+	paint.call()
+	b.pressed.connect(func() -> void:
+		setter.call(not getter.call())
+		paint.call())
+	return row
 
 
 func _add_row(node: Control, text: String, section: String) -> void:

@@ -18,6 +18,30 @@ beatmaps, Godot import and a signed Android APK. You do not need a PC.
 
 You can also download the APK from the **Prism-apk** artifact on any workflow run.
 
+## Private dev build (Prism Dev)
+
+A second APK, **PrismDev.apk**, is built from exactly the same code and
+published only to the private `Prism-Dev` repository, so only its owner can
+download it. It installs as a separate app, **Prism Dev**
+(`com.prism.rhythm.dev`), with a gold DEV icon, so it sits next to the normal
+game. Its profiles and settings are separate from the normal game's.
+
+Dev tools (all off in the normal `Prism.apk`):
+* **AUTO:** a perfect bot plays any map, hold notes included. Tap to pause.
+* **CLEAN:** hides the whole HUD for showcase recordings.
+* **FROM 25/50/75%:** start a run part-way into the song.
+* **FPS overlay**, **Unlock all achievements**, and build and commit info in
+  Settings → Developer.
+
+Autoplay and part-song runs show a results screen, but they are never saved to
+PP, stats or achievements.
+
+`Prism-Dev` checks this repo every two hours. When `main` has a new commit, it
+calls this repo's `build_apk.yml` with `flavor: dev`, so the dev build always
+matches the latest game. **Actions → Build Prism Dev → Run workflow** there
+rebuilds it immediately. The dev code is behind the `dev` export feature tag
+(`game/scripts/dev.gd`).
+
 ## Get more songs
 
 **Library (about 500 songs):** each CI build makes a catalog of about 500
@@ -155,6 +179,7 @@ tools/
   generate_maps.py                .osu timing or librosa onsets → Normal/Hard map.json + -14 LUFS ogg
   make_starter_track.py           re-synthesizes the offline starter track
   make_icon.py                    re-renders the launcher icons
+  make_dev_icons.py               stamps the DEV badge on the icons (dev build only)
 ```
 
 ## Beatmap format (`map.json`)
