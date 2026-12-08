@@ -318,10 +318,25 @@ def _song_key(s_: dict) -> str:
     return re.sub(r"[^a-z0-9]+", "", artist) + "|" + re.sub(r"[^a-z0-9]+", "", t)
 
 
-def build_popular(size: int) -> list[dict]:
-    """The ~size most-played ranked/loved standard osu! songs, one set per song."""
+# Famous extreme maps (the "KOCMOC"-tier): searched by name for the Extreme tab.
+EXTREME_QUERIES = [
+    "kocmoc", "galaxy collapse", "the big black", "freedom dive", "blue zenith", "ascension to heaven",
+    "imprinting", "aleph-0", "world's end valentine", "image material", "conflict siromaru",
+    "rainbow dash likes girls", "save me", "xevel", "teo", "padoru", "sidetracked day", "notitle",
+    "crystallized", "ghost camellia", "exit this earth's atomosphere", "parousia", "spin eternally",
+    "glory days", "rejection", "chippy", "cirno's perfect math class", "airman", "neuro-fury",
+    "the empress", "bang riot", "fiery hell", "time freeze", "night of nights", "hyperspace",
+    "sendan life", "harumachi clover", "everything will freeze", "kami no kotoba", "yomi yori",
+    "", "camellia", "xi", "dj sharpnel", "kobaryo", "laur", "sharks", "t+pazolite", "lite show magic",
+]
+
+
+def build_popular(size: int, queries: list[str] | None = None, min_stars: float = 0.0,
+                  label: str = "popular", genre: str = "Popular") -> list[dict]:
+    """The ~size most-played ranked/loved standard osu! songs, one set per song.
+    With min_stars, only sets whose hardest standard difficulty reaches it."""
     found: dict[int, dict] = {}
-    for q in POPULAR_QUERIES:
+    for q in (queries or POPULAR_QUERIES):
         pages = range(4) if q == "" else range(1)
         for page in pages:
             got = []
@@ -333,7 +348,7 @@ def build_popular(size: int) -> list[dict]:
                 found.setdefault(s_["set_id"], s_)
             if not got:
                 break
-    log(f"  popular: {len(found)} candidate set(s)")
+    log(f"  {label}: {len(found)} candidate set(s)")
     best: dict[str, dict] = {}
     for s_ in sorted(found.values(), key=lambda x: -x["plays"]):
         if s_["status"] and s_["status"] not in STATUS_OK:
@@ -345,13 +360,15 @@ def build_popular(size: int) -> list[dict]:
             continue
         if not s_["bpm"]:
             continue
+        if min_stars and max((d["stars"] for d in std), default=0.0) < min_stars:
+            continue
         best.setdefault(_song_key(s_), s_)
     out = []
     for rank, s_ in enumerate(sorted(best.values(), key=lambda x: -x["plays"])[:size], 1):
         std = [d for d in s_["diffs"] if d["mode"] == 0]
         out.append({"id": s_["set_id"], "t": s_["title"][:90], "a": s_["artist"][:60],
                     "c": s_["creator"][:30], "bpm": round(s_["bpm"], 1), "len": int(s_["length"]),
-                    "st": round(max((d["stars"] for d in std), default=0.0), 2), "g": "Popular",
+                    "st": round(max((d["stars"] for d in std), default=0.0), 2), "g": genre,
                     "p": s_["plays"], "s": s_["status"][:8], "r": rank})
     return out
 
@@ -558,6 +575,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--catalog", type=int, default=0, help="also build a metadata catalog of ~N songs (no downloads)")
     ap.add_argument("--catalog-out", default="game/data/catalog.json")
     ap.add_argument("--popular", type=int, default=0, help="with --catalog: also list the N most-played songs")
+    ap.add_argument("--extreme", type=int, default=0, help="with --catalog: also list N famous extreme (6+ star) maps")
     args = ap.parse_args(argv)
 
     lookup = {k.lower(): (k, v) for k, v in GENRES.items()}
@@ -584,8 +602,10 @@ def main(argv: list[str] | None = None) -> int:
         cat = build_catalog(genres, args, args.catalog)
         Path(args.catalog_out).parent.mkdir(parents=True, exist_ok=True)
         pop = build_popular(args.popular) if args.popular > 0 else []
+        ext = build_popular(args.extreme, EXTREME_QUERIES, 6.0, "extreme", "Extreme") if args.extreme > 0 else []
+        log(f"extreme: {len(ext)} song(s)" + (f", #1 {ext[0]['a']} - {ext[0]['t']} ({ext[0]['st']} stars)" if ext else ""))
         log(f"popular: {len(pop)} song(s)" + (f", #1 {pop[0]['a']} - {pop[0]['t']} ({pop[0]['p']} plays)" if pop else ""))
-        Path(args.catalog_out).write_text(json.dumps({"version": 2, "songs": cat, "popular": pop},
+        Path(args.catalog_out).write_text(json.dumps({"version": 3, "songs": cat, "popular": pop, "extreme": ext},
                                                      ensure_ascii=False, separators=(",", ":")))
         log(f"catalog: {len(cat)} song(s) -> {args.catalog_out}")
         if args.limit <= 0:

@@ -8,12 +8,14 @@ const RING := [Vector2i(0, 0), Vector2i(1, 0), Vector2i(2, 0), Vector2i(2, 1),
 	Vector2i(2, 2), Vector2i(1, 2), Vector2i(0, 2), Vector2i(0, 1)]
 
 ## Same recipes as tools/osu_format.py DIFFICULTIES:
-## [name, min gap beats, min gap s, max notes/s, hold min beats (0 = none), approach ms, tech, hold min s]
+## [name, min gap beats, min gap s, max notes/s, hold min beats (0 = none), approach ms,
+##  style (0 normal, 1 tech: off-grid + slider rhythm, 2 insane: dense + jumps), hold min s]
 const DIFFS := [
-	["Easy", 1.0, 0.42, 3, 0.75, 950, false, 0.35],
-	["Medium", 0.5, 0.22, 4, 0.75, 820, false, 0.35],
-	["Hard", 0.25, 0.11, 8, 1.0, 700, false, 0.4],
-	["Tech", 0.25, 0.10, 10, 1.5, 650, true, 0.5],
+	["Easy", 1.0, 0.42, 3, 0.75, 950, 0, 0.35],
+	["Medium", 0.5, 0.22, 4, 0.75, 820, 0, 0.35],
+	["Hard", 0.25, 0.11, 8, 1.0, 700, 0, 0.4],
+	["Tech", 0.25, 0.10, 10, 1.5, 650, 1, 0.5],
+	["Insane", 0.125, 0.065, 14, 1.0, 520, 2, 0.4],
 ]
 const TECH_PATTERNS := ["micro_spiral", "half_zigzag", "cross_jumps", "snake", "reversal"]
 
@@ -125,7 +127,7 @@ static func assign_positions(times: Array, rows: Array, energy: Array, bpm: floa
 static func build_events(objects: Array, bpm: float, spec: Array) -> Array:
 	var beat := 60.0 / maxf(bpm, 1.0)
 	var hold_beats: float = spec[4]
-	var tech: bool = spec[6]
+	var tech: bool = int(spec[6]) > 0   # tech + insane keep slider repeats/ends
 	var raw: Array = []
 	for o in objects:
 		var t: float = float(o[0]) / 1000.0
@@ -319,7 +321,17 @@ static func maps_from_osu(osu: Dictionary, duration_s: float, source: String, se
 				j1 += 1
 			energy.append(clampf((j1 - j0) / 2.0 / float(spec[3]), 0.0, 1.0))
 		var seed_v := set_key.hash() + d_i
-		var pos: Array = assign_positions_tech(times, rows, energy, bpm, seed_v) if spec[6] else assign_positions(times, rows, energy, bpm, seed_v)
+		var pos: Array
+		match int(spec[6]):
+			1:
+				pos = assign_positions_tech(times, rows, energy, bpm, seed_v)
+			2:   # insane: every phrase high-energy -> jumps, zigzags, corners
+				var hot: Array = []
+				for e in energy:
+					hot.append(maxf(float(e), 0.9))
+				pos = assign_positions(times, rows, hot, bpm, seed_v)
+			_:
+				pos = assign_positions(times, rows, energy, bpm, seed_v)
 		var notes: Array = []
 		for i in times.size():
 			var pv: Vector2 = Vector2(pos[i])

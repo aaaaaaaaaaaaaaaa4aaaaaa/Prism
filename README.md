@@ -99,13 +99,16 @@ artifact but do not publish a release.
 
 ## Difficulties and long notes
 
-Every song comes in four difficulties:
+Every song comes in five difficulties:
 * **Easy:** about one note per beat.
 * **Medium:** about half beats.
 * **Hard:** up to quarter-beat streams.
 * **Tech:** technical maps. They add slider repeats and ends for irregular
   rhythm, and use off-grid half-cell positions with micro-spirals, reversals,
   snakes and cross jumps.
+* **Insane:** the hardest. Up to 1/8-beat streams, slider rhythms, a 520 ms
+  approach and jump-heavy patterns. Try it on the Online Hub's **Extreme**
+  tab, which lists famous 6+ star maps such as KOCMOC.
 
 Long osu! sliders become **hold notes**. Hit the head, then keep the cursor
 on the beam until it ends; letting go breaks your combo.

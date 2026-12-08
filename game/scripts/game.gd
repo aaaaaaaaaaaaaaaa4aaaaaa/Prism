@@ -56,6 +56,9 @@ var _joy: JoystickScript
 var _counters_label: Label
 
 var _cursor := Vector2.ZERO
+var _aim := Vector2.ZERO          # raw aim from input; _cursor glides toward it (cursor smoothing)
+var _smooth_k := 60.0
+var _miss_flash_amt := 1.0
 var _direct_target := Vector2.ZERO
 var _has_direct_target := false
 
@@ -80,6 +83,7 @@ var _auto_from_t := -1.0
 
 var _music: AudioStreamPlayer
 var _hit_player: AudioStreamPlayer
+var _hold_player: AudioStreamPlayer
 var _miss_player: AudioStreamPlayer
 
 var _hud: Control
@@ -95,6 +99,10 @@ var _error_bar: HitErrorBar
 var _pause_overlay: Control = null
 var _results_overlay: Control = null
 var _judge_tween: Tween
+var _outro_tween: Tween
+var _outro_started := false
+var _outro_rect: ColorRect
+var _hud_widgets: Array = []      # HUD children (not overlays) faded by the outro / CLEAN mode
 var _combo_tween: Tween
 
 
@@ -144,6 +152,9 @@ func _load_song() -> void:
 	_haptics = bool(Settings.get_value("controls/haptics"))
 	_hit_half = 0.5 + float(Settings.get_value("controls/hitbox"))
 	_mode = int(mods.get("control_mode", Settings.control_mode()))
+	# 0 -> near-instant (k=90/s), 1 -> very smooth (k=12/s).
+	_miss_flash_amt = float(Settings.get_value("display/miss_flash"))
+	_smooth_k = lerpf(90.0, 12.0, clampf(float(Settings.get_value("controls/smoothing")), 0.0, 1.0))
 	_bpm = maxf(float(song.get("bpm", 120.0)), 1.0)
 	_reset_preroll()
 
@@ -166,6 +177,10 @@ func _build_audio() -> void:
 	add_child(_music)
 	_hit_player = AudioStreamPlayer.new()
 	_hit_player.stream = Sfx.hit_sound_style(int(Settings.get_value("audio/hit_sound")))
+	_hold_player = AudioStreamPlayer.new()
+	_hold_player.stream = Sfx.hold_done_sound() if _hit_player.stream != null else null
+	_hold_player.volume_db = Settings.sfx_db() - 3.0
+	add_child(_hold_player)
 	_hit_player.max_polyphony = 6
 	_hit_player.volume_db = Settings.sfx_db()
 	add_child(_hit_player)
@@ -294,6 +309,12 @@ func _build_hud() -> void:
 	_joy.configure()
 	_joy.visible = _mode == Settings.ControlMode.JOYSTICK and not _auto
 	_hud.add_child(_joy)
+	_outro_rect = ColorRect.new()
+	_outro_rect.color = Color(P.VOID, 0.0)
+	_outro_rect.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_outro_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_hud.add_child(_outro_rect)
+	_hud_widgets = _hud.get_children()
 	_apply_hud_toggles()
 
 
@@ -305,8 +326,11 @@ func _apply_hud_toggles() -> void:
 	_counters_label.visible = bool(Settings.get_value("hud/counters"))
 	_progress.visible = bool(Settings.get_value("hud/progress"))
 	_health_bar.visible = _progress.visible
-	if _clean:
-		_hud.visible = false   # dev showcase: nothing but the tunnel (tap or Back pauses)
+	_judge_label.visible = bool(Settings.get_value("hud/judgements"))
+	if _clean:   # dev showcase: nothing but the tunnel (tap or Back pauses); menus still show
+		for w in _hud_widgets:
+			if w != _outro_rect:
+				(w as CanvasItem).visible = false
 
 
 # ---------------------------------------------------------------- timing
@@ -351,10 +375,11 @@ func _process(delta: float) -> void:
 	else:
 		_update_notes(t)
 	stage.update_fx(delta, t, _bpm)
-	_flash_rect.color = Color(P.CRIMSON, stage.miss_flash_amount() * 0.18)
+	_flash_rect.color = Color(P.CRIMSON, stage.miss_flash_amount() * 0.18 * _miss_flash_amt)
 	_update_hud(t)
 	if _state == State.PLAYING and _finish_timer < 0.0 and _judged >= _total_judgments:
-		_finish_timer = 1.4
+		_start_outro(0.5)
+	_tail_fade()
 	if _finish_timer > 0.0:
 		_finish_timer -= delta
 		if _finish_timer <= 0.0:
@@ -364,22 +389,26 @@ func _process(delta: float) -> void:
 func _update_cursor(delta: float) -> void:
 	if _auto:
 		_cursor = _auto_target(_song_time())
+		_aim = _cursor
 		stage.set_cursor(_cursor, delta)
 		return
 	var sens := Settings.sensitivity()
 	if _mode == Settings.ControlMode.DIRECT and _has_direct_target:
-		_cursor = _cursor.lerp(_direct_target, 1.0 - exp(-delta * 45.0))
+		_aim = _direct_target
 	elif _mode == Settings.ControlMode.JOYSTICK:
-		_cursor = _apply_stick(_cursor, _joy.value, _joy.active, sens, delta)
+		_aim = _apply_stick(_aim, _joy.value, _joy.active, sens, delta)
 	# Physical controller: left stick (works alongside any touch mode).
 	if bool(Settings.get_value("controls/gamepad")) and not Input.get_connected_joypads().is_empty():
 		var dev: int = Input.get_connected_joypads()[0]
 		var raw := Vector2(Input.get_joy_axis(dev, JOY_AXIS_LEFT_X), -Input.get_joy_axis(dev, JOY_AXIS_LEFT_Y))
 		var v := JoystickScript.shape(raw, maxf(float(Settings.get_value("controls/joy_deadzone")), 0.12), float(Settings.get_value("controls/joy_curve")))
 		if v != Vector2.ZERO or _pad_was_active:
-			_cursor = _apply_stick(_cursor, v, true, sens, delta)
+			_aim = _apply_stick(_aim, v, true, sens, delta)
 		_pad_was_active = v != Vector2.ZERO
-	_cursor = _cursor.clamp(Vector2(-CURSOR_LIMIT, -CURSOR_LIMIT), Vector2(CURSOR_LIMIT, CURSOR_LIMIT))
+	_aim = _aim.clamp(Vector2(-CURSOR_LIMIT, -CURSOR_LIMIT), Vector2(CURSOR_LIMIT, CURSOR_LIMIT))
+	# Touch events arrive at uneven times; easing toward the aim every frame removes
+	# the jitter. Smoothing 0 = raw, higher = silkier (a few ms of glide).
+	_cursor = _cursor.lerp(_aim, 1.0 - exp(-delta * _smooth_k))
 	stage.set_cursor(_cursor, delta)
 
 
@@ -502,8 +531,8 @@ func _judge_hold_tail(idx: int, completed: bool, npos: Vector2) -> void:
 		_acc_points += 300
 		_score += int(300 * (1.0 + minf(_combo, 100) / 100.0))
 		stage.hit_fx(npos)
-		if _hit_player.stream != null:
-			_hit_player.play()
+		if _hold_player.stream != null:
+			_hold_player.play()
 		_show_judgement("HOLD", P.GOLD)
 		_bump_combo()
 	else:
@@ -554,6 +583,9 @@ func _register_hit(idx: int, dt: float, npos: Vector2) -> void:
 	_score += int(value * (1.0 + minf(_combo, 100) / 100.0))
 	_health = minf(1.0, _health + (0.03 if value == 300 else 0.015))
 	if _hit_player.stream != null:
+		# Tiny pitch variation keeps fast streams from sounding like a machine gun;
+		# GREAT/OK hits sound slightly duller than PERFECT.
+		_hit_player.pitch_scale = randf_range(0.97, 1.03) * (1.0 if value == 300 else 0.92)
 		_hit_player.play()
 	if _haptics:
 		Input.vibrate_handheld(8)
@@ -637,7 +669,37 @@ func _on_music_finished() -> void:
 		elif _note_state[idx] == NoteState.HOLDING:
 			_judge_hold_tail(idx, true, npos)
 	if _finish_timer < 0.0:
-		_finish_timer = 1.0
+		_start_outro(0.0)
+
+
+## End of a run: instead of cutting straight to results, the music fades out,
+## the HUD dissolves and the tunnel dims, then the results card fades in.
+func _start_outro(wait: float) -> void:
+	if _outro_started or _failed:
+		return
+	_outro_started = true
+	if _outro_tween:
+		_outro_tween.kill()
+	_outro_tween = create_tween()
+	_outro_tween.tween_interval(wait)
+	var playing := _music.playing
+	_outro_tween.tween_property(_outro_rect, "color:a", 0.55, 1.8).set_trans(Tween.TRANS_SINE)
+	if playing:
+		_outro_tween.parallel().tween_property(_music, "volume_db", -45.0, 2.2).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+	for w in _hud_widgets:
+		if w != _outro_rect and w != _flash_rect:
+			_outro_tween.parallel().tween_property(w, "modulate:a", 0.0, 1.2)
+	_outro_tween.tween_callback(_finish)
+
+
+## Songs whose audio stops abruptly (clips, cut recordings) fade over their last
+## 1.5 s instead of ending in a hard cut.
+func _tail_fade() -> void:
+	if _outro_started or _failed or _music.stream == null or not _music.playing:
+		return
+	var remaining := (_music.stream.get_length() - _music.get_playback_position()) / maxf(_speed, 0.01)
+	if remaining < 1.5:
+		_music.volume_db = Settings.music_db() + linear_to_db(maxf(remaining / 1.5, 0.001))
 
 
 func _fail() -> void:
@@ -684,7 +746,7 @@ func _unhandled_input(event: InputEvent) -> void:
 				var vp := get_viewport().get_visible_rect().size
 				var px_per_unit := minf(vp.x, vp.y) * 0.55 / 3.0
 				var rel: Vector2 = event.relative
-				_cursor += Vector2(rel.x, -rel.y) / px_per_unit * Settings.sensitivity()
+				_aim += Vector2(rel.x, -rel.y) / px_per_unit * Settings.sensitivity()
 		Settings.ControlMode.DIRECT:
 			if event is InputEventScreenTouch and event.pressed:
 				_set_direct(event.position)
@@ -742,6 +804,12 @@ func restart_run() -> void:
 	_health = 1.0
 	_failed = false
 	_finish_timer = -1.0
+	_outro_started = false
+	if _outro_tween:
+		_outro_tween.kill()
+	_outro_rect.color.a = 0.0
+	for w in _hud_widgets:
+		(w as CanvasItem).modulate.a = 1.0
 	_offsets.clear()
 	_hold_out.clear()
 	for k in _counts:
@@ -771,7 +839,7 @@ func restart_run() -> void:
 # ---------------------------------------------------------------- overlays
 
 func _pause() -> void:
-	if _paused or _state == State.FINISHED:
+	if _paused or _state == State.FINISHED or _outro_started:
 		return
 	_paused = true
 	_music.stream_paused = true
@@ -874,12 +942,15 @@ func _finish() -> void:
 	SongLibrary.last_result = summary
 	if not _failed:
 		var tw := create_tween()
-		tw.tween_property(_music, "volume_db", -40.0, 1.5)
+		tw.tween_property(_music, "volume_db", -60.0, 1.5)
 	_show_results(summary, acc)
 
 
 func _show_results(summary: Dictionary, acc: float) -> void:
 	_results_overlay = _overlay_panel(760)
+	_results_overlay.modulate.a = 0.0
+	var fade_in := _results_overlay.create_tween()
+	fade_in.tween_property(_results_overlay, "modulate:a", 1.0, 0.45).set_trans(Tween.TRANS_SINE)
 	var v: VBoxContainer = _results_overlay.get_meta("box")
 	var grade := String(summary["grade"])
 	var top := HBoxContainer.new()

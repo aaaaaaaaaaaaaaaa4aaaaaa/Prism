@@ -447,6 +447,17 @@ func _style_swatch(b: Button, on: bool) -> void:
 
 
 func _on_setting_changed(key: String, value: Variant) -> void:
+	if key == "audio/hit_sound":   # let the player hear the style they just picked
+		var preview := AudioStreamPlayer.new()
+		preview.stream = Sfx.hit_sound_style(int(value))
+		preview.volume_db = Settings.sfx_db()
+		add_child(preview)
+		if preview.stream != null:
+			preview.play()
+		preview.finished.connect(preview.queue_free)
+		get_tree().create_timer(1.0).timeout.connect(func() -> void:
+			if is_instance_valid(preview):
+				preview.queue_free())
 	if key == "controls/use_map_approach" and _widgets.has("controls/approach_ms"):
 		(_widgets["controls/approach_ms"][0] as HSlider).editable = not bool(value)
 	# Keep widgets in sync when something else changes a value (reset, calibrator).
