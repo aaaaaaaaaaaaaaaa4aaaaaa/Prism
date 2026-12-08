@@ -60,9 +60,11 @@ var _dl_set := {}            # current download set dict
 var _pills: Array[Button] = []
 var _thumb_queue: Array = []      # [set_id, holder Control]
 var _thumb_free: Array[HTTPRequest] = []
+var catalog_path := CATALOG_PATH   # tests point this at a sample catalog
 var _catalog: Array = []
+var _popular: Array = []    # most-played songs, in rank order (catalog "popular")
 var _known := {}            # set id -> set dict (catalog + search results)
-var _mode := "library"      # "library" (bundled ~500-song catalog) or "search" (live mirror search)
+var _mode := "popular"      # "popular" (top songs), "library" (~500-song catalog) or "search" (live)
 var _genre_filter: Array = []
 var _shown := PAGE_SIZE
 var _mode_chips: Array[Button] = []
@@ -92,16 +94,16 @@ func _ready() -> void:
 	_http_dl.request_completed.connect(_on_download_done)
 	add_child(_http_dl)
 	_load_catalog()
-	if _catalog.is_empty():
-		_mode = "search"
+	if _popular.is_empty():
+		_mode = "library" if not _catalog.is_empty() else "search"
 	_build()
 	_start_search("")
 
 
 func _load_catalog() -> void:
-	if not FileAccess.file_exists(CATALOG_PATH):
+	if not FileAccess.file_exists(catalog_path):
 		return
-	var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(CATALOG_PATH))
+	var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(catalog_path))
 	if typeof(parsed) != TYPE_DICTIONARY:
 		return
 	for e in parsed.get("songs", []):
@@ -111,6 +113,17 @@ func _load_catalog() -> void:
 			"genre": str(e.get("g", ""))}
 		_catalog.append(s)
 		_known[s["id"]] = s
+	for e in parsed.get("popular", []):
+		var id := int(e["id"])
+		var s: Dictionary = _known.get(id, {})
+		if s.is_empty():
+			s = {"id": id, "title": str(e.get("t", "")), "artist": str(e.get("a", "")),
+				"creator": str(e.get("c", "")), "status": str(e.get("s", "")), "bpm": float(e.get("bpm", 0)),
+				"length": float(e.get("len", 0)), "stars": float(e.get("st", 0)), "plays": int(e.get("p", 0)),
+				"genre": str(e.get("g", "Popular"))}
+			_known[id] = s
+		s["rank"] = int(e.get("r", _popular.size() + 1))
+		_popular.append(s)
 
 
 func _build() -> void:
@@ -152,11 +165,14 @@ func _build() -> void:
 	modes.add_theme_constant_override("separation", 8)
 	v.add_child(modes)
 	var mgroup := ButtonGroup.new()
-	for m in [["library", "LIBRARY  ·  %d songs" % _catalog.size()], ["search", "SEARCH ONLINE"]]:
-		var mc := UI.chip(m[1], _mode == m[0], P.CYAN, 15)
+	for m in [["popular", "POPULAR  ·  TOP %d" % _popular.size()], ["library", "LIBRARY  ·  %d songs" % _catalog.size()], ["search", "SEARCH ONLINE"]]:
+		if m[0] == "popular" and _popular.is_empty():
+			continue
+		var mc := UI.chip(m[1], _mode == m[0], P.GOLD if m[0] == "popular" else P.CYAN, 15)
 		mc.button_group = mgroup
 		mc.disabled = m[0] == "library" and _catalog.is_empty()
 		var key: String = m[0]
+		mc.set_meta("mode", key)
 		mc.pressed.connect(func() -> void:
 			_mode = key
 			_start_search(_search.text))
@@ -167,7 +183,7 @@ func _build() -> void:
 	_fast_chip.toggled.connect(func(_on: bool) -> void: _start_search(_search.text))
 	modes.add_child(_fast_chip)
 	_bulk_btn = UI.icon_button("download", "Download next 10", 15, P.ICE, 44)
-	_bulk_btn.tooltip_text = "Queue the next 10 songs in this list that you don't have yet"
+	_bulk_btn.tooltip_text = "Queue the songs in this list that you don't have yet"
 	_bulk_btn.pressed.connect(_bulk_download)
 	modes.add_child(_bulk_btn)
 
@@ -183,6 +199,10 @@ func _build() -> void:
 		var gs: Array = g[2]
 		b.pressed.connect(func() -> void:
 			_genre_filter = gs
+			if _mode == "popular":   # genres live in the Library: jump there
+				_mode = "library"
+				for mc in _mode_chips:
+					(mc as Button).set_pressed_no_signal(mc.get_meta("mode", "") == "library")
 			if _mode == "search":
 				_search.text = q
 			_start_search(_search.text if _mode == "library" else q))
@@ -210,7 +230,8 @@ func _start_search(q: String) -> void:
 	_mirror_i = 0
 	_results.clear()
 	_shown = PAGE_SIZE
-	if _mode == "library":
+	_update_bulk_label()
+	if _mode == "library" or _mode == "popular":
 		_filter_catalog()
 		return
 	_render()
@@ -220,17 +241,25 @@ func _start_search(q: String) -> void:
 ## Library mode: filter the bundled catalog locally (no network needed to browse).
 func _filter_catalog() -> void:
 	var q := _query.to_lower()
-	var fast := _fast_chip.button_pressed
-	for s in _catalog:
-		if not _genre_filter.is_empty() and not (s["genre"] in _genre_filter):
+	var popular := _mode == "popular"
+	var fast := _fast_chip.button_pressed and not popular
+	for s in (_popular if popular else _catalog):
+		if not popular and not _genre_filter.is_empty() and not (s["genre"] in _genre_filter):
 			continue
 		if fast and float(s["bpm"]) < 140.0:
 			continue
 		if q != "" and not ("%s %s %s %s" % [s["title"], s["artist"], s["creator"], s["genre"]]).to_lower().contains(q):
 			continue
 		_results.append(s)
-	_status.text = "%d songs in the library%s. Tap DOWNLOAD to install one, or queue 10 at a time." % [
-		_results.size(), "" if _genre_filter.is_empty() else " (" + ", ".join(_genre_filter) + ")"]
+	if popular:
+		var have := 0
+		for s in _popular:
+			if _installed(s):
+				have += 1
+		_status.text = "The %d most-played rhythm game songs on osu!, ranked by plays. You have %d. Download all queues the rest." % [_popular.size(), have]
+	else:
+		_status.text = "%d songs in the library%s. Tap DOWNLOAD to install one, or queue 10 at a time." % [
+			_results.size(), "" if _genre_filter.is_empty() else " (" + ", ".join(_genre_filter) + ")"]
 	_status.add_theme_color_override("font_color", P.STEEL)
 	_render()
 
@@ -323,7 +352,7 @@ func _render() -> void:
 	for c in _grid.get_children():
 		c.queue_free()
 	_cards.clear()
-	var fast := _fast_chip.button_pressed
+	var fast := _fast_chip.button_pressed and _mode != "popular"
 	var shown := 0
 	var hidden_more := false
 	for s in _results:
@@ -416,7 +445,7 @@ func _result_card(s: Dictionary) -> Control:
 	v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	v.add_theme_constant_override("separation", -1)
 	h.add_child(v)
-	var t := UI.label(s["title"], 19, P.ICE)
+	var t := UI.label(("#%d  " % int(s["rank"]) if _mode == "popular" and s.has("rank") else "") + String(s["title"]), 19, P.ICE)
 	t.clip_text = true
 	t.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	v.add_child(t)
@@ -596,10 +625,18 @@ func _fail_download(reason: String) -> void:
 
 
 ## Queue the next 10 songs in the current list that are not installed or queued yet.
+func _update_bulk_label() -> void:
+	if _bulk_btn == null:
+		return
+	for c in _bulk_btn.find_children("*", "Label", true, false):
+		(c as Label).text = "Download all" if _mode == "popular" else "Download next 10"
+
+
 func _bulk_download() -> void:
 	var added := 0
+	var limit := 100000 if _mode == "popular" else 10
 	for s in _results:
-		if added >= 10:
+		if added >= limit:
 			break
 		var id: int = s["id"]
 		if _installed(s) or id in _dl_queue or _dl_set.get("id", -1) == id:
@@ -608,7 +645,7 @@ func _bulk_download() -> void:
 		_dl_queue.append(id)
 		_set_card_state(id, "queued")
 		added += 1
-	UI.toast(self, "Queued %d songs" % added if added > 0 else "Everything here is already installed")
+	UI.toast(self, "Queued %d songs (they download one by one, keep the Hub open)" % added if added > 0 else "Everything here is already installed")
 	if added > 0 and _dl_set.is_empty():
 		_next_download()
 

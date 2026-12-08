@@ -44,6 +44,14 @@ rebuilds it immediately. The dev code is behind the `dev` export feature tag
 
 ## Get more songs
 
+**Popular (top 150):** the Online Hub opens on **Popular**, which lists the
+150 most-played osu! songs (ranked or loved), ranked by plays. It has one
+entry per song, and the top-played set wins when several mappers made the same
+song. Tap **Download all** to queue every song you don't have yet. They
+download one at a time while the Hub is open, convert into Easy/Medium/Hard/Tech
+on the phone, and stay installed through app updates. Each build refreshes
+the list (`fetch_songs.py --popular 150`).
+
 **Library (about 500 songs):** each CI build makes a catalog of about 500
 songs across all 14 genres (metadata only, about 60 KB) and puts it in the
 APK. In the app, go to **Online Hub → Library**. Filter by genre, tap

@@ -33,6 +33,7 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import re
 import sys
 import time
 import zipfile
@@ -295,6 +296,65 @@ def build_catalog(genres, args, size: int) -> list[dict]:
 
 
 
+# Search terms for the "Popular" list: an empty query sorted by plays gives the
+# global top sets on mirrors that allow it; the famous titles below make sure the
+# rhythm-game classics are found even where an empty query is refused.
+POPULAR_QUERIES = [
+    "", "freedom dive", "blue zenith", "harumachi clover", "night of knights", "bad apple",
+    "teo", "sidetracked day", "image material", "the big black", "highscore", "brain power",
+    "senbonzakura", "galaxy collapse", "ghost camellia", "padoru", "monochrome butterfly",
+    "granat", "yomi yori kikoyu", "haitai", "kimi no bouken", "remote control", "everything will freeze",
+    "airman", "chika chika", "gurenge", "unravel", "idol yoasobi", "racing into the night",
+    "tsukinami", "hidamari no uta", "louder than steel", "rainbow tylenol", "save me", "xnor xnor xnor",
+    "duca", "toby fox", "megalovania", "nanahira", "kanaria", "lisa", "linked horizon", "aitsuki nakuru",
+    "cyberpunk", "koigokoro", "anima", "cirno", "the quick brown fox", "will stetson", "sotarks",
+]
+
+
+def _song_key(s_: dict) -> str:
+    """Same song from different mappers -> one entry (keep the most played set)."""
+    t = re.sub(r"\(.*?\)|\[.*?\]|tv size|cut ver\.?|sped up|nightcore", "", s_["title"].lower())
+    return re.sub(r"[^a-z0-9]+", "", s_["artist"].lower()) + "|" + re.sub(r"[^a-z0-9]+", "", t)
+
+
+def build_popular(size: int) -> list[dict]:
+    """The ~size most-played ranked/loved standard osu! songs, one set per song."""
+    found: dict[int, dict] = {}
+    for q in POPULAR_QUERIES:
+        pages = range(4) if q == "" else range(1)
+        for page in pages:
+            got = []
+            for m in MIRRORS:
+                got = m.search(q, 100, page)
+                if got:
+                    break
+            for s_ in got or []:
+                found.setdefault(s_["set_id"], s_)
+            if not got:
+                break
+    log(f"  popular: {len(found)} candidate set(s)")
+    best: dict[str, dict] = {}
+    for s_ in sorted(found.values(), key=lambda x: -x["plays"]):
+        if s_["status"] and s_["status"] not in STATUS_OK:
+            continue
+        std = [d for d in s_["diffs"] if d["mode"] == 0]
+        if s_["diffs"] and not std:
+            continue
+        if s_["length"] and not (MIN_LEN <= s_["length"] <= MAX_LEN):
+            continue
+        if not s_["bpm"]:
+            continue
+        best.setdefault(_song_key(s_), s_)
+    out = []
+    for rank, s_ in enumerate(sorted(best.values(), key=lambda x: -x["plays"])[:size], 1):
+        std = [d for d in s_["diffs"] if d["mode"] == 0]
+        out.append({"id": s_["set_id"], "t": s_["title"][:90], "a": s_["artist"][:60],
+                    "c": s_["creator"][:30], "bpm": round(s_["bpm"], 1), "len": int(s_["length"]),
+                    "st": round(max((d["stars"] for d in std), default=0.0), 2), "g": "Popular",
+                    "p": s_["plays"], "s": s_["status"][:8], "r": rank})
+    return out
+
+
 def save_cover(raw: bytes | None, dest: Path) -> bool:
     if not raw:
         return False
@@ -496,6 +556,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--source", choices=["auto", "osu", "archive"], default="auto")
     ap.add_argument("--catalog", type=int, default=0, help="also build a metadata catalog of ~N songs (no downloads)")
     ap.add_argument("--catalog-out", default="game/data/catalog.json")
+    ap.add_argument("--popular", type=int, default=0, help="with --catalog: also list the N most-played songs")
     args = ap.parse_args(argv)
 
     lookup = {k.lower(): (k, v) for k, v in GENRES.items()}
@@ -521,7 +582,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.catalog > 0:
         cat = build_catalog(genres, args, args.catalog)
         Path(args.catalog_out).parent.mkdir(parents=True, exist_ok=True)
-        Path(args.catalog_out).write_text(json.dumps({"version": 1, "songs": cat}, ensure_ascii=False, separators=(",", ":")))
+        pop = build_popular(args.popular) if args.popular > 0 else []
+        log(f"popular: {len(pop)} song(s)" + (f", #1 {pop[0]['a']} - {pop[0]['t']} ({pop[0]['p']} plays)" if pop else ""))
+        Path(args.catalog_out).write_text(json.dumps({"version": 2, "songs": cat, "popular": pop},
+                                                     ensure_ascii=False, separators=(",", ":")))
         log(f"catalog: {len(cat)} song(s) -> {args.catalog_out}")
         if args.limit <= 0:
             return 0

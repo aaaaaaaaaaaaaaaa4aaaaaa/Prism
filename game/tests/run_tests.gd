@@ -45,6 +45,7 @@ func _initialize() -> void:
 	await process_frame
 	await process_frame
 	test_dev_autoplay()
+	test_popular_hub()
 	print("\nPrism tests: %d passed, %d failed" % [passed, failed])
 	quit(1 if failed > 0 else 0)
 
@@ -575,3 +576,32 @@ func test_dev_autoplay() -> void:
 		plain.append((b as Button).text)
 	check(not ("AUTO" in plain), "no dev chips in the normal build")
 	sel2.queue_free()
+
+
+func test_popular_hub() -> void:
+	group("online hub: popular")
+	var path := "user://test_catalog.json"
+	var songs := [{"id": 11, "t": "Genre Song", "a": "A", "c": "m", "bpm": 175, "len": 120, "st": 5.1, "g": "DnB", "p": 50, "s": "ranked"}]
+	var pop := []
+	for i in 12:
+		pop.append({"id": 100 + i, "t": "Hit %d" % (i + 1), "a": "Star", "c": "m", "bpm": 120 + i * 10, "len": 150,
+			"st": 4.0 + i * 0.2, "g": "Popular", "p": 1000000 - i, "s": "ranked", "r": i + 1})
+	pop.append({"id": 11, "t": "Genre Song", "a": "A", "c": "m", "bpm": 175, "len": 120, "st": 5.1, "g": "Popular", "p": 50, "s": "ranked", "r": 13})
+	var f := FileAccess.open(path, FileAccess.WRITE)
+	f.store_string(JSON.stringify({"version": 2, "songs": songs, "popular": pop}))
+	f.close()
+	var hub = load("res://scenes/online_hub.tscn").instantiate()
+	hub.catalog_path = path
+	root.add_child(hub)
+	check(hub.get("_mode") == "popular", "hub opens on the Popular tab")
+	var results: Array = hub.get("_results")
+	check(results.size() == 13, "popular list shows every song, slow ones too (%d)" % results.size())
+	check(int(results[0]["rank"]) == 1 and String(results[0]["title"]) == "Hit 1", "ranked by plays, #1 first")
+	check(int((hub.get("_known") as Dictionary)[11].get("rank", 0)) == 13, "a song in both lists shares one entry")
+	var labels: Array = []
+	for l in hub.find_children("*", "Label", true, false):
+		labels.append((l as Label).text)
+	check("Download all" in labels, "bulk button reads Download all on Popular")
+	check(labels.any(func(t: String) -> bool: return t.begins_with("#1  ")), "cards show the rank")
+	hub.queue_free()
+	DirAccess.remove_absolute(path)
