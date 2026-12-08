@@ -314,7 +314,8 @@ POPULAR_QUERIES = [
 def _song_key(s_: dict) -> str:
     """Same song from different mappers -> one entry (keep the most played set)."""
     t = re.sub(r"\(.*?\)|\[.*?\]|tv size|cut ver\.?|sped up|nightcore", "", s_["title"].lower())
-    return re.sub(r"[^a-z0-9]+", "", s_["artist"].lower()) + "|" + re.sub(r"[^a-z0-9]+", "", t)
+    artist = re.split(r"\s+(?:feat\.?|ft\.?|featuring|vs\.?|x)\s+|\s*[&,]\s*", s_["artist"].lower())[0]
+    return re.sub(r"[^a-z0-9]+", "", artist) + "|" + re.sub(r"[^a-z0-9]+", "", t)
 
 
 def build_popular(size: int) -> list[dict]:
