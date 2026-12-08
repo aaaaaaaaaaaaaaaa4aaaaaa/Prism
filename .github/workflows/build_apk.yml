@@ -145,6 +145,26 @@ jobs:
             python tools/generate_maps.py --input songs --output game/beatmaps
           fi
 
+      # Dev build only: songs kept in the private Prism-Dev repo (the caller), never in the public APK.
+      - name: Checkout private dev songs (Prism-Dev)
+        if: env.FLAVOR == 'dev'
+        continue-on-error: true
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository }}
+          path: dev-extra
+          sparse-checkout: songs
+
+      - name: Map private dev songs
+        if: env.FLAVOR == 'dev'
+        continue-on-error: true
+        timeout-minutes: 20
+        run: |
+          if [ -d dev-extra/songs ]; then
+            python tools/generate_maps.py --input dev-extra/songs --output game/beatmaps
+          fi
+          rm -rf dev-extra
+
       - name: List bundled beatmaps
         run: |
           echo "Beatmaps in the APK:"

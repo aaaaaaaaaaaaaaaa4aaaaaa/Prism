@@ -17,4 +17,9 @@ the song, for example `download.json` next to `download.m4a`:
 ```
 
 Without one, the title and artist come from the file's tags, or else from
-its file name (`Artist - Title.mp3`).
+its file name (`Artist - Title.mp3`). To set cover art, add an image with
+the same name as the song (`download.jpg` or `.png`).
+
+Songs for the dev build only go in the private `Prism-Dev` repo's `songs/`
+folder. They use the same format, and the public `Prism.apk` never includes
+them.

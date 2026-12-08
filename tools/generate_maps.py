@@ -473,6 +473,10 @@ def collect_inputs(inp: Path) -> list[dict]:
                                  if k in ("title", "artist", "genre", "source", "creator") and v})
             except (json.JSONDecodeError, OSError) as exc:
                 print(f"[generate_maps] ignoring {side.name}: {exc}", file=sys.stderr)
+        for ext in (".jpg", ".jpeg", ".png"):   # optional "<song>.jpg" cover art
+            if p.with_suffix(ext).exists():
+                item["cover_file"] = str(p.with_suffix(ext))
+                break
         items.append(item)
     return items
 
