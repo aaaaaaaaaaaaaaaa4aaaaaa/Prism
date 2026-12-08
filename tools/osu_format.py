@@ -174,12 +174,15 @@ def build_events(osu: dict, bpm: float, spec: tuple) -> list[tuple[float, float]
             continue
         out.append((t, round(h, 3)))
         busy_until = t + h + (min_gap if h > 0 else 0.0)
-    return add_sustain_holds(out, beat, tech)
+    return add_sustain_holds(out, beat, tech, min_gap)
 
 
-def add_sustain_holds(events: list[tuple[float, float]], beat: float, tech: bool) -> list[tuple[float, float]]:
-    """A note followed by a pause of 2+ beats becomes a hold that lasts until
-    0.75 beat before the next note (held vocals, synth swells, breakdowns)."""
+def add_sustain_holds(events: list[tuple[float, float]], beat: float, tech: bool,
+                      min_gap: float = 0.0) -> list[tuple[float, float]]:
+    """A note followed by a long pause becomes a hold that lasts until 0.75 beat
+    before the next note (held vocals, synth swells, breakdowns). The pause must
+    be at least 1.5 beats and 2.5x the difficulty's own note spacing, so sparse
+    Easy maps do not turn into hold-only maps."""
     if tech:
         return events
     out = list(events)
@@ -188,7 +191,7 @@ def add_sustain_holds(events: list[tuple[float, float]], beat: float, tech: bool
         if h > 0:
             continue
         gap = out[i + 1][0] - t
-        if gap >= beat * 2.0:
+        if gap >= max(beat * 1.5, min_gap * 2.5):
             out[i] = (t, round(min(gap - beat * 0.75, 2.5), 3))
     return out
 

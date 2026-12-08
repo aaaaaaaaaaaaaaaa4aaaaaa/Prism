@@ -163,13 +163,13 @@ static func build_events(objects: Array, bpm: float, spec: Array) -> Array:
 			continue
 		out.append([t, snappedf(h, 0.001)])
 		busy_until = t + h + (min_gap if h > 0.0 else 0.0)
-	# A note followed by a 2+ beat pause becomes a hold (held vocals, swells, breakdowns).
+	# A note before a long pause (1.5+ beats and 2.5x this recipe's spacing) becomes a hold.
 	if not tech:
 		for i in range(out.size() - 1):
 			if float(out[i][1]) > 0.0:
 				continue
 			var gap := float(out[i + 1][0]) - float(out[i][0])
-			if gap >= beat * 2.0:
+			if gap >= maxf(beat * 1.5, min_gap * 2.5):
 				out[i][1] = snappedf(minf(gap - beat * 0.75, 2.5), 0.001)
 	return out
 
