@@ -1,4 +1,4 @@
-## Prism glassmorphic dark theme + small widget factories shared by every screen.
+## Prism's matte dark theme + small widget factories shared by every screen.
 extends RefCounted
 
 const P = preload("res://scripts/palette.gd")
@@ -6,22 +6,42 @@ const Icon = preload("res://scripts/icon.gd")
 const Rank = preload("res://scripts/RankCalculator.gd")
 
 const FONT_BODY := preload("res://fonts/Inter-Medium.ttf")
-const FONT_DISPLAY := preload("res://fonts/InterDisplay-Bold.ttf")
+const FONT_DISPLAY := preload("res://fonts/ChakraPetch-Bold.woff2")
+const FONT_DISPLAY_SEMI := preload("res://fonts/ChakraPetch-SemiBold.woff2")
+
+## Three corner radii, used everywhere: small (chips, bars), medium (buttons,
+## cards), large (panels, modals).
+const R_SM := 6
+const R_MD := 10
+const R_LG := 14
 
 const DIFF_STOPS := [
 	[1.0, Color("2ee59d")], [3.0, Color("00f0ff")], [4.5, Color("ffe600")],
 	[6.0, Color("ff2a85")], [7.5, Color("a54bff")], [9.0, Color("ff334b")],
 ]
 
+static var _tnum_font: FontVariation
+static var _grain: ImageTexture
 
+
+## Snap any requested radius onto the three-step scale.
+static func radius_of(r: int) -> int:
+	if r <= 0:
+		return 0
+	if r <= 8:
+		return R_SM
+	return R_MD if r <= 18 else R_LG
+
+
+## Matte panel: near-opaque charcoal with a crisp 1px neutral border.
 static func glass_box(radius: int = 20, alpha: float = 0.8, border_alpha: float = 0.25) -> StyleBoxFlat:
 	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(P.PANEL_SOLID, alpha)
-	sb.border_color = Color(P.CYAN, border_alpha * 0.8)
+	sb.bg_color = Color(P.PANEL_SOLID, maxf(alpha, 0.9))
+	sb.border_color = P.LINE_HI if border_alpha >= 0.5 else P.LINE
 	sb.set_border_width_all(1)
-	sb.set_corner_radius_all(radius)
+	sb.set_corner_radius_all(radius_of(radius))
 	sb.anti_aliasing = true
-	sb.corner_detail = 10
+	sb.corner_detail = 6
 	sb.content_margin_left = 18
 	sb.content_margin_right = 18
 	sb.content_margin_top = 12
@@ -29,12 +49,19 @@ static func glass_box(radius: int = 20, alpha: float = 0.8, border_alpha: float 
 	return sb
 
 
+## Accent surfaces. Low fills (< 0.15) are "at rest": neutral charcoal with only a
+## hint of the accent in the border. Higher fills are active: the accent shows as
+## an opaque tint and a full-colour 1px border. Bright colour = selected / live.
 static func accent_box(color: Color, fill_alpha: float, radius: int = 14, border: float = 0.9) -> StyleBoxFlat:
 	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(color, fill_alpha)
-	sb.border_color = Color(color, border)
+	if fill_alpha < 0.15:
+		sb.bg_color = P.PANEL_SOLID.lerp(color, fill_alpha * 0.35)
+		sb.border_color = P.LINE.lerp(color, clampf(border, 0.0, 1.0) * 0.3)
+	else:
+		sb.bg_color = P.PANEL_SOLID.lerp(color, clampf(fill_alpha * 0.55, 0.0, 0.45))
+		sb.border_color = Color(color, clampf(border, 0.6, 1.0))
 	sb.set_border_width_all(1)
-	sb.set_corner_radius_all(radius)
+	sb.set_corner_radius_all(radius_of(radius))
 	sb.anti_aliasing = true
 	sb.content_margin_left = 18
 	sb.content_margin_right = 18
@@ -46,7 +73,7 @@ static func accent_box(color: Color, fill_alpha: float, radius: int = 14, border
 static func flat_box(color: Color, radius: int = 0, margin: int = 0) -> StyleBoxFlat:
 	var sb := StyleBoxFlat.new()
 	sb.bg_color = color
-	sb.set_corner_radius_all(radius)
+	sb.set_corner_radius_all(radius_of(radius))
 	sb.anti_aliasing = true
 	sb.content_margin_left = margin
 	sb.content_margin_right = margin
@@ -55,21 +82,46 @@ static func flat_box(color: Color, radius: int = 0, margin: int = 0) -> StyleBox
 	return sb
 
 
-## Glass panel with a soft drop shadow for depth.
+## Raised panel: matte surface, 1px border and a short, soft shadow.
 static func card_box(radius: int = 22, alpha: float = 0.82) -> StyleBoxFlat:
 	var sb := glass_box(radius, alpha, 0.18)
-	sb.shadow_color = Color(0, 0, 0, 0.38)
-	sb.shadow_size = 16
-	sb.shadow_offset = Vector2(0, 6)
+	sb.shadow_color = Color(0, 0, 0, 0.28)
+	sb.shadow_size = 8
+	sb.shadow_offset = Vector2(0, 3)
 	return sb
 
 
-## Letter-spaced bold display font for big headings.
+## Chakra Petch display face for headings, titles and big numbers.
 static func display_font(spacing: int = 0) -> FontVariation:
 	var fv := FontVariation.new()
 	fv.base_font = FONT_DISPLAY
 	fv.spacing_glyph = spacing
+	fv.fallbacks = [FONT_BODY]
 	return fv
+
+
+## Inter with tabular (fixed-width) figures: live counters never jitter.
+static func tabular_font() -> FontVariation:
+	if _tnum_font == null:
+		_tnum_font = FontVariation.new()
+		_tnum_font.base_font = FONT_BODY
+		var ts := TextServerManager.get_primary_interface()
+		_tnum_font.opentype_features = {ts.name_to_tag("tnum"): 1}
+	return _tnum_font
+
+
+## Fine static film grain, tiled over the UI at a few percent opacity.
+static func grain_texture() -> ImageTexture:
+	if _grain == null:
+		var img := Image.create(160, 160, false, Image.FORMAT_LA8)
+		var rng := RandomNumberGenerator.new()
+		rng.seed = 7
+		for y in 160:
+			for x in 160:
+				var v := rng.randf()
+				img.set_pixel(x, y, Color(v, v, v, 1.0))
+		_grain = ImageTexture.create_from_image(img)
+	return _grain
 
 
 static func make_theme() -> Theme:
@@ -89,7 +141,7 @@ static func make_theme() -> Theme:
 		th.set_stylebox("focus", t, StyleBoxEmpty.new())
 		th.set_stylebox("disabled", t, glass_box(14, 0.4, 0.1))
 		th.set_color("font_color", t, P.ICE)
-		th.set_color("font_hover_color", t, P.CYAN)
+		th.set_color("font_hover_color", t, P.ICE)
 		th.set_color("font_pressed_color", t, P.CYAN)
 		th.set_color("font_hover_pressed_color", t, P.CYAN)
 		th.set_color("font_focus_color", t, P.ICE)
@@ -192,7 +244,7 @@ static func label(text: String, size: int, color: Color = P.ICE) -> Label:
 	l.add_theme_font_size_override("font_size", size)
 	l.add_theme_color_override("font_color", color)
 	if size >= 24:
-		l.add_theme_font_override("font", FONT_DISPLAY)
+		l.add_theme_font_override("font", display_font())
 	return l
 
 
@@ -260,10 +312,10 @@ static func chip(text: String, on: bool, accent: Color = P.CYAN, size: int = 17)
 	b.focus_mode = Control.FOCUS_NONE
 	b.custom_minimum_size = Vector2(0, 44)
 	b.add_theme_font_size_override("font_size", size)
-	var off := accent_box(P.STEEL, 0.08, 22, 0.35)
-	var onb := accent_box(accent, 0.25, 22)
+	var off := accent_box(P.STEEL, 0.0, 8, 0.0)
+	var onb := accent_box(accent, 0.25, 8)
 	b.add_theme_stylebox_override("normal", off)
-	b.add_theme_stylebox_override("hover", accent_box(accent, 0.12, 22, 0.6))
+	b.add_theme_stylebox_override("hover", accent_box(P.STEEL, 0.1, 8, 0.6))
 	b.add_theme_stylebox_override("pressed", onb)
 	b.add_theme_stylebox_override("hover_pressed", onb)
 	b.add_theme_color_override("font_color", P.STEEL)
@@ -341,11 +393,37 @@ static func cover(seed_text: String, stars: float, size: float) -> ColorRect:
 static func song_cover(song: Dictionary, size: float, radius: int = 12) -> Control:
 	var tex: Texture2D = null
 	var lib = Engine.get_main_loop().root.get_node_or_null("SongLibrary") if Engine.get_main_loop() else null
-	if lib != null:   # cards up to 160 px use a small thumbnail instead of the full cover
-		tex = lib.cover_thumb(song, 256) if size <= 160.0 else lib.cover_texture(song)
-	if tex == null:
-		return cover(String(song.get("set_key", song.get("title", ""))), float(song.get("difficulty", 3.0)), size)
-	return texture_cover(tex, Vector2(size, size), radius)
+	var fallback := cover(String(song.get("set_key", song.get("title", ""))), float(song.get("difficulty", 3.0)), size)
+	if lib == null:
+		return fallback
+	if size > 160.0:
+		tex = lib.cover_texture(song)
+		return texture_cover(tex, Vector2(size, size), radius) if tex != null else fallback
+	# Cards: small thumbnail. Downloaded covers decode off the main thread; the
+	# procedural cover shows until the art arrives (and stays if it is broken).
+	var frame := PanelContainer.new()
+	frame.custom_minimum_size = Vector2(size, size)
+	frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	frame.clip_children = CanvasItem.CLIP_CHILDREN_AND_DRAW
+	frame.add_theme_stylebox_override("panel", flat_box(P.PANEL_SOLID, radius))
+	var set_tex := func(t: Texture2D) -> void:
+		if t == null or not is_instance_valid(frame):
+			return
+		for c in frame.get_children():
+			c.queue_free()
+		var tr := TextureRect.new()
+		tr.texture = t
+		tr.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		tr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+		tr.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		frame.add_child(tr)
+	tex = lib.cover_thumb_async(song, 256, set_tex)
+	if tex != null:
+		fallback.queue_free()
+		set_tex.call(tex)
+	else:
+		frame.add_child(fallback)
+	return frame
 
 
 static func texture_cover(tex: Texture2D, box: Vector2, radius: int = 12) -> Control:
@@ -454,12 +532,82 @@ static func confirm(parent: Control, title: String, text: String, yes_text: Stri
 		on_yes.call())
 	row.add_child(yes)
 	parent.add_child(root)
+	pop_in(panel, root)
+
+
+## Read-only modal with a scrolling body (credits, privacy, help). Close or tap outside.
+static func info_modal(parent: Control, title: String, body: String) -> void:
+	var root := Control.new()
+	root.set_anchors_preset(Control.PRESET_FULL_RECT)
+	root.mouse_filter = Control.MOUSE_FILTER_STOP
+	var dim := ColorRect.new()
+	dim.color = Color(P.VOID, 0.8)
+	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
+	dim.gui_input.connect(func(e: InputEvent) -> void:
+		if (e is InputEventMouseButton or e is InputEventScreenTouch) and e.pressed:
+			root.queue_free())
+	root.add_child(dim)
+	var cc := CenterContainer.new()
+	cc.set_anchors_preset(Control.PRESET_FULL_RECT)
+	cc.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(cc)
+	var panel := PanelContainer.new()
+	panel.add_theme_stylebox_override("panel", card_box(14, 0.98))
+	panel.custom_minimum_size = Vector2(720, 520)
+	cc.add_child(panel)
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 12)
+	panel.add_child(v)
+	v.add_child(label(title, 28, P.ICE))
+	var sc := ScrollContainer.new()
+	sc.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	v.add_child(sc)
+	var txt := RichTextLabel.new()
+	txt.bbcode_enabled = true
+	txt.fit_content = true
+	txt.scroll_active = false
+	txt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	txt.add_theme_font_size_override("normal_font_size", 16)
+	txt.add_theme_font_size_override("bold_font_size", 17)
+	txt.add_theme_color_override("default_color", P.STEEL)
+	txt.text = body
+	sc.add_child(txt)
+	var row := HBoxContainer.new()
+	row.alignment = BoxContainer.ALIGNMENT_END
+	v.add_child(row)
+	var close := button("Close", 17, P.CYAN)
+	close.custom_minimum_size.x = 140
+	close.pressed.connect(root.queue_free)
+	row.add_child(close)
+	parent.add_child(root)
+	pop_in(panel, dim)
+
+
+## Modal entrance: the backdrop fades while the panel springs from 94% scale
+## (TRANS_BACK overshoot), so dialogs land with a little weight.
+static func pop_in(panel: Control, backdrop: CanvasItem = null) -> void:
+	panel.scale = Vector2(0.94, 0.94)
+	panel.modulate.a = 0.0
+	var set_pivot := func() -> void: panel.pivot_offset = panel.size * 0.5
+	panel.resized.connect(set_pivot)
+	set_pivot.call()
+	var tw := panel.create_tween().set_parallel()
+	tw.tween_property(panel, "scale", Vector2.ONE, 0.32).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	tw.tween_property(panel, "modulate:a", 1.0, 0.16).set_trans(Tween.TRANS_EXPO).set_ease(Tween.EASE_OUT)
+	if backdrop != null and backdrop != panel:
+		backdrop.modulate.a = 0.0
+		tw.tween_property(backdrop, "modulate:a", 1.0, 0.18)
 
 
 ## Short message that fades out at the bottom of `parent`.
 static func toast(parent: Control, text: String, color: Color = P.CYAN) -> void:
 	var pc := PanelContainer.new()
-	pc.add_theme_stylebox_override("panel", accent_box(color, 0.2, 16))
+	var tsb := glass_box(10, 0.97, 0.6)
+	tsb.border_color = Color(color, 0.8)
+	tsb.content_margin_top = 10
+	tsb.content_margin_bottom = 10
+	pc.add_theme_stylebox_override("panel", tsb)
 	pc.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var l := label(text, 18, P.ICE)
 	pc.add_child(l)
@@ -468,7 +616,11 @@ static func toast(parent: Control, text: String, color: Color = P.CYAN) -> void:
 	pc.grow_horizontal = Control.GROW_DIRECTION_BOTH
 	pc.grow_vertical = Control.GROW_DIRECTION_BEGIN
 	pc.offset_bottom = -28
+	pc.modulate.a = 0.0
+	pc.position.y += 16.0
 	var tw := pc.create_tween()
+	tw.tween_property(pc, "modulate:a", 1.0, 0.15)
+	tw.parallel().tween_property(pc, "position:y", pc.position.y - 16.0, 0.3).set_trans(Tween.TRANS_EXPO).set_ease(Tween.EASE_OUT)
 	tw.tween_interval(1.8)
 	tw.tween_property(pc, "modulate:a", 0.0, 0.5)
 	tw.tween_callback(pc.queue_free)

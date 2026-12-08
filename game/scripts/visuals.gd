@@ -293,7 +293,7 @@ func _library(kind: String, path_key: String, enable_key: String, style_key: Str
 	var current := String(Settings.get_value(path_key))
 	var files := Skins.list(kind)
 	if files.is_empty():
-		var hint := UI.label("No images yet. Import a PNG or JPG; it is copied to user://skins/%s/." % kind, 13, P.STEEL)
+		var hint := UI.label("No images yet. Import a PNG or JPG (saved to user://skins/%s/)." % kind, 13, P.STEEL)
 		hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		v.add_child(hint)
 	for path in files:
@@ -382,7 +382,7 @@ func _build_preview() -> Control:
 	var v := VBoxContainer.new()
 	v.add_theme_constant_override("separation", 8)
 	panel.add_child(v)
-	var title := UI.label("Live Preview  ·  autoplay", 15, P.ICE)
+	var title := UI.label("Preview  ·  auto", 15, P.ICE)
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	v.add_child(title)
 	var h := HBoxContainer.new()
@@ -485,7 +485,7 @@ func _build_helper() -> Control:
 	var ic := UI.icon("prism_brand", 40, P.MAGENTA)
 	ic.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	h.add_child(ic)
-	var t := UI.label("Pick presets or import your own cursor, note and background images. Everything stacks, saves instantly and shows in the preview.", 15, P.ICE)
+	var t := UI.label("Cursor, notes and backdrop. Import your own images; changes save instantly.", 15, P.ICE)
 	t.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	t.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	h.add_child(t)

@@ -897,7 +897,8 @@
    "y": 1
   }
  ],
- "source": "Bundled",
+ "source": "Bundled (original)",
  "genre": "Electronic",
+ "license": "Original composition, synthesised by tools/make_starter_track.py",
  "cover": "cover.jpg"
 }

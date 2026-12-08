@@ -96,6 +96,7 @@ var _progress: ProgressBar
 var _health_bar: ProgressBar
 var _flash_rect: ColorRect
 var _error_bar: HitErrorBar
+var _ms_label: Label
 var _pause_overlay: Control = null
 var _results_overlay: Control = null
 var _judge_tween: Tween
@@ -103,6 +104,9 @@ var _outro_tween: Tween
 var _outro_started := false
 var _outro_rect: ColorRect
 var _skip_btn: Button
+var _audio_failed := false
+var _count_label: Label = null
+var _count_tween: Tween
 var _offset_hint_ms := 0
 var _hud_widgets: Array = []      # HUD children (not overlays) faded by the outro / CLEAN mode
 var _combo_tween: Tween
@@ -115,6 +119,10 @@ func _ready() -> void:
 	_build_audio()
 	_build_hud()
 	stage.set_cover(SongLibrary.cover_texture(song))
+	if _audio_failed:
+		_paused = true
+		UI.toast(_hud, "This song's audio won't decode. Re-download it from the Hub.", P.CRIMSON)
+		get_tree().create_timer(2.2).timeout.connect(func() -> void: exit_requested.emit())
 
 
 # ---------------------------------------------------------------- setup
@@ -173,6 +181,9 @@ func _reset_preroll() -> void:
 func _build_audio() -> void:
 	_music = AudioStreamPlayer.new()
 	_music.stream = SongLibrary.load_stream(song)
+	if _music.stream == null and String(song.get("audio_path", "")) != "":
+		# Corrupt audio: say so and back out instead of playing a silent map.
+		_audio_failed = true
 	_music.volume_db = Settings.music_db()
 	_music.pitch_scale = _speed
 	_music.finished.connect(_on_music_finished)
@@ -200,6 +211,7 @@ func _build_hud() -> void:
 	_hud.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_hud.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	layer.add_child(_hud)
+	UiFx.apply_safe_area(_hud, 8.0)   # score, pause and joystick stay clear of cutouts
 
 	_flash_rect = ColorRect.new()
 	_flash_rect.set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -296,8 +308,25 @@ func _build_hud() -> void:
 	_error_bar.offset_bottom = -16
 	_error_bar.visible = bool(Settings.get_value("display/hit_error_bar"))
 	_hud.add_child(_error_bar)
+	_ms_label = UI.label("", 15, P.STEEL)
+	_ms_label.add_theme_font_override("font", UI.tabular_font())
+	_ms_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_ms_label.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
+	_ms_label.offset_left = -80
+	_ms_label.offset_right = 80
+	_ms_label.offset_top = -58
+	_ms_label.offset_bottom = -36
+	_ms_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_ms_label.visible = _error_bar.visible
+	_hud.add_child(_ms_label)
+	# Tabular (fixed-width) figures: score, accuracy, combo and ms never jitter.
+	for num in [_score_label, _acc_label, _combo_label]:
+		(num as Label).add_theme_font_override("font", UI.tabular_font())
+	_acc_label.custom_minimum_size.x = 84
+	_acc_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 
 	_counters_label = UI.label("", 16, P.STEEL)
+	_counters_label.add_theme_font_override("font", UI.tabular_font())
 	_counters_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	_counters_label.set_anchors_preset(Control.PRESET_TOP_RIGHT)
 	_counters_label.offset_left = -260
@@ -604,6 +633,8 @@ func _register_hit(idx: int, dt: float, npos: Vector2) -> void:
 	stage.hit_fx(npos)
 	_offsets.append(dt / _speed)
 	_error_bar.add_hit(dt / _speed, col)
+	_ms_label.text = "%+d ms" % roundi(dt / _speed * 1000.0)
+	_ms_label.add_theme_color_override("font_color", Color(col, 0.85))
 	_show_judgement(text, col)
 	_bump_combo()
 
@@ -833,6 +864,11 @@ func restart_run() -> void:
 	_health = 1.0
 	_failed = false
 	_finish_timer = -1.0
+	if _count_tween:
+		_count_tween.kill()
+	if _count_label != null:
+		_count_label.queue_free()
+		_count_label = null
 	_outro_started = false
 	if _outro_tween:
 		_outro_tween.kill()
@@ -861,6 +897,7 @@ func restart_run() -> void:
 	_combo_label.text = ""
 	_health_bar.value = 1.0
 	_error_bar.clear()
+	_ms_label.text = ""
 	if _joy.active:
 		_joy.release()
 
@@ -917,13 +954,45 @@ func _pause() -> void:
 		v.add_child(side)
 
 
+## Resume after a 3-2-1 count so the player can re-centre their thumb.
+## Each digit punches in with a BACK spring; the run is still paused while it counts.
 func _resume() -> void:
-	if not _paused:
+	if not _paused or _count_label != null:
 		return
-	_paused = false
 	if _pause_overlay:
 		_pause_overlay.queue_free()
 		_pause_overlay = null
+	if _state != State.PLAYING:   # nothing to sync during the pre-roll
+		_paused = false
+		_music.stream_paused = false
+		return
+	_count_label = UI.label("3", 120, P.ICE)
+	_count_label.add_theme_font_override("font", UI.display_font())
+	_count_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_count_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_count_label.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_count_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_hud.add_child(_count_label)
+	_count_tween = create_tween()
+	for n in [3, 2, 1]:
+		_count_tween.tween_callback(func() -> void:
+			_count_label.text = str(n)
+			_count_label.pivot_offset = _count_label.size * 0.5
+			_count_label.scale = Vector2(1.35, 1.35)
+			_count_label.modulate.a = 1.0
+			if _haptics:
+				Input.vibrate_handheld(8))
+		_count_tween.tween_property(_count_label, "scale", Vector2.ONE, 0.3).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+		_count_tween.parallel().tween_property(_count_label, "modulate:a", 0.35, 0.45).set_trans(Tween.TRANS_EXPO).set_ease(Tween.EASE_IN)
+		_count_tween.tween_interval(0.15)
+	_count_tween.tween_callback(_end_countdown)
+
+
+func _end_countdown() -> void:
+	if _count_label != null:
+		_count_label.queue_free()
+		_count_label = null
+	_paused = false
 	_music.stream_paused = false
 
 
@@ -948,6 +1017,7 @@ func _overlay_panel(width: float) -> Control:
 	panel.add_child(v)
 	root.set_meta("box", v)
 	_hud.add_child(root)
+	UI.pop_in(panel)
 	return root
 
 
@@ -993,9 +1063,9 @@ func _show_results(summary: Dictionary, acc: float) -> void:
 	meta.add_child(UI.label(str(song.get("title", "")), 26, P.ICE))
 	meta.add_child(UI.label("%s  ·  [%s]  ·  %.1f stars" % [song.get("artist", ""), song.get("version", ""), float(song.get("difficulty", 0))], 16, P.STEEL))
 	for ach in summary.get("unlocked", []):
-		meta.add_child(UI.label("ACHIEVEMENT UNLOCKED: %s" % ach, 16, P.GOLD))
+		meta.add_child(UI.label("Unlocked: %s" % ach, 16, P.GOLD))
 	if _failed:
-		meta.add_child(UI.label("FAILED — no PP awarded", 18, P.CRIMSON))
+		meta.add_child(UI.label("FAILED  ·  0 PP", 18, P.CRIMSON))
 	elif summary["new_best"]:
 		meta.add_child(UI.label("NEW PERSONAL BEST", 18, P.GOLD))
 
@@ -1028,13 +1098,13 @@ func _show_results(summary: Dictionary, acc: float) -> void:
 	v.add_child(counts)
 	if absi(_offset_hint_ms) >= 6:
 		# Consistently early/late: one tap moves the global audio offset by the average.
-		var fix := UI.button("You hit %d ms %s on average. Tap to shift offset by %+d ms" % [absi(_offset_hint_ms), "late" if _offset_hint_ms > 0 else "early", _offset_hint_ms], 14, P.GOLD)
+		var fix := UI.button("Avg %d ms %s  ·  tap to apply %+d ms offset" % [absi(_offset_hint_ms), "late" if _offset_hint_ms > 0 else "early", _offset_hint_ms], 14, P.GOLD)
 		fix.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 		var delta_ms := _offset_hint_ms
 		fix.pressed.connect(func() -> void:
 			var nv := clampi(Settings.offset_ms() + delta_ms, -300, 300)
 			Settings.set_value("audio/offset_ms", nv)
-			fix.text = "Audio offset is now %+d ms (Settings > Audio & Sync)" % nv
+			fix.text = "Offset set to %+d ms" % nv
 			fix.disabled = true)
 		v.add_child(fix)
 

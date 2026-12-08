@@ -5,8 +5,13 @@ Everything is generated from code (numpy): kick, clap, hats, sidechained bass,
 supersaw arp lead and pad. Because the beatmap is derived from the same score
 that renders the audio, every note lands exactly on its sound.
 
-Writes game/beatmaps/starter_track/{audio.ogg,map.json}. Needs numpy + ffmpeg.
-Usage: python tools/make_starter_track.py
+Writes game/beatmaps/<slug>/{audio.ogg,map.json} (+ <slug>_easy|hard|tech|insane).
+Needs numpy + ffmpeg. All audio is synthesised here: it is original and safe to ship.
+
+Usage:
+  python tools/make_starter_track.py                      # "Prism Drive" (starter_track)
+  python tools/make_starter_track.py --preset glass       # "Glass Horizon"
+  python tools/make_starter_track.py --preset voltage     # "Voltage Bloom"
 """
 from __future__ import annotations
 
@@ -135,6 +140,34 @@ def env_adsr(n: int, a=0.005, d=0.08, s=0.6, r=0.05) -> np.ndarray:
 # Am - F - C - G (i - VI - III - VII), one chord per bar
 PROG = [(57, [57, 60, 64]), (53, [53, 57, 60]), (48, [55, 60, 64]), (55, [55, 59, 62])]
 ARP = [0, 1, 2, 1, 2, 0, 2, 1]        # chord-tone indices for 8ths
+TITLE, ARTIST, SLUG, GENRE = "Prism Drive", "Prism Synth Unit", "starter_track", "Electronic"
+
+# Original tracks rendered by this script (title, artist, slug, genre, bpm, seed, prog, arp).
+PRESETS = {
+    "drive": ("Prism Drive", "Prism Synth Unit", "starter_track", "Electronic", 140.0, 42, None, None),
+    "glass": ("Glass Horizon", "Prism Synth Unit", "starter_glass", "Synthwave", 128.0, 7,
+              [(50, [50, 53, 57]), (46, [46, 50, 53]), (53, [53, 57, 60]), (48, [48, 52, 55])],
+              [0, 2, 1, 2, 0, 1, 2, 1]),
+    "voltage": ("Voltage Bloom", "Prism Synth Unit", "starter_voltage", "DnB", 174.0, 99,
+                [(52, [52, 55, 59]), (48, [48, 52, 55]), (55, [55, 59, 62]), (50, [50, 54, 57])],
+                [0, 1, 2, 0, 1, 2, 1, 2]),
+}
+
+
+def use_preset(key: str) -> None:
+    """Swap the module-level score settings (read by every synth function at call time)."""
+    global TITLE, ARTIST, SLUG, GENRE, BPM, BEAT, TOTAL, OUT, PROG, ARP, rng
+    title, artist, slug, genre, bpm, seed, prog, arp = PRESETS[key]
+    TITLE, ARTIST, SLUG, GENRE = title, artist, slug, genre
+    BPM = bpm
+    BEAT = 60.0 / BPM
+    TOTAL = (BARS * 4 + LEAD_IN_BEATS) * BEAT + 2.5
+    OUT = ROOT / "game" / "beatmaps" / slug
+    rng = np.random.default_rng(seed)
+    if prog:
+        PROG = prog
+    if arp:
+        ARP = arp
 
 SECTIONS = [  # (start_bar, end_bar, name)
     (0, 4, "intro"), (4, 12, "build"), (12, 20, "drop"), (20, 24, "break"),
@@ -293,13 +326,12 @@ def main() -> None:
     from covers import procedural_cover
     from generate_maps import positions_for
     from osu_format import DIFFICULTIES, build_events
-    (OUT / "cover.jpg").write_bytes(procedural_cover("prism drive starter"))
-    meta = dict(source="Bundled", creator="Prism", set_key="starter_track")
+    (OUT / "cover.jpg").write_bytes(procedural_cover("prism drive starter" if SLUG == "starter_track" else TITLE.lower()))
+    meta = dict(source="Bundled (original)", creator="Prism", set_key=SLUG)
     folders = {"Medium": OUT}
-    for f in ("starter_track_easy", "starter_track_hard", "starter_track_tech", "starter_track_insane"):
-        (OUT.parent / f).mkdir(parents=True, exist_ok=True)
-    folders.update({"Easy": OUT.parent / "starter_track_easy", "Hard": OUT.parent / "starter_track_hard",
-                    "Tech": OUT.parent / "starter_track_tech", "Insane": OUT.parent / "starter_track_insane"})
+    for d in ("easy", "hard", "tech", "insane"):
+        (OUT.parent / f"{SLUG}_{d}").mkdir(parents=True, exist_ok=True)
+        folders[d.capitalize()] = OUT.parent / f"{SLUG}_{d}"
     for d_i, spec in enumerate(DIFFICULTIES):
         name = spec[0]
         evs = build_events(fake_osu, BPM, spec)
@@ -308,17 +340,22 @@ def main() -> None:
         rows = [row_of.get(round(t, 3), 1) for t in times]
         energy = [energy_of.get(round(t, 3), 0.8) for t in times]
         positions = positions_for(spec, times, rows, energy, BPM, seed=2026 + d_i)
-        data = build_map("Prism Drive", "Prism Synth Unit", BPM, times, positions, TOTAL,
+        data = build_map(TITLE, ARTIST, BPM, times, positions, TOTAL,
                          preview_s=t0(12), approach_ms=spec[5], version=name, holds=holds, **meta)
-        data["genre"] = "Electronic"
+        data["genre"] = GENRE
+        data["license"] = "Original composition, synthesised by tools/make_starter_track.py"
         if folders[name] == OUT:
             data["cover"] = "cover.jpg"
         else:
-            data["audio"] = "../starter_track/audio.ogg"
-            data["cover"] = "../starter_track/cover.jpg"
+            data["audio"] = f"../{SLUG}/audio.ogg"
+            data["cover"] = f"../{SLUG}/cover.jpg"
         (folders[name] / "map.json").write_text(json.dumps(data, indent=1))
-        print(f"starter {name}: {len(times)} notes ({sum(1 for h in holds if h)} holds), {data['difficulty']} stars")
+        print(f"{SLUG} {name}: {len(times)} notes ({sum(1 for h in holds if h)} holds), {data['difficulty']} stars")
 
 
 if __name__ == "__main__":
+    import argparse
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--preset", choices=sorted(PRESETS), default="drive")
+    use_preset(ap.parse_args().preset)
     main()

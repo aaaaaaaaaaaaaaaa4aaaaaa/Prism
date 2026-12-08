@@ -23,6 +23,16 @@ var env: Environment
 var tunnel: MeshInstance3D
 var tunnel_mat: ShaderMaterial
 var _beat_pulse_amt := 1.0
+# Tactile plane: the grid leans with cursor velocity and recoils (damped spring)
+# toward the hit cell; the cursor stretches along its motion.
+var grid_node: MeshInstance3D
+var _cur_vel := Vector2.ZERO
+var _tilt := Vector2.ZERO
+var _rec := 0.0           # recoil depth (spring position)
+var _rec_v := 0.0         # recoil spring velocity
+var _rec_dir := Vector2.ZERO
+var _motion := 1.0
+var _cursor_scale := 1.0
 var _follow := 0.14
 var grid_mat: ShaderMaterial
 var backdrop_mat: ShaderMaterial
@@ -126,6 +136,7 @@ func _build() -> void:
 	grid.material_override = grid_mat
 	grid.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(grid)
+	grid_node = grid
 
 	_note_quad = QuadMesh.new()
 	_note_quad.size = Vector2(NOTE_SIZE, NOTE_SIZE)
@@ -245,7 +256,7 @@ func _make_burst() -> CPUParticles3D:
 func apply_visuals() -> void:
 	var glow := float(Settings.get_value("display/glow"))
 	env.glow_enabled = glow > 0.01
-	env.glow_intensity = 0.9 * glow
+	env.glow_intensity = 0.75 * glow
 	tunnel.visible = bool(Settings.get_value("visuals/tunnel"))
 	_apply_skin()
 	for k in ["chevron", "rays", "nebula", "stars", "aurora", "hexgrid"]:
@@ -319,7 +330,9 @@ func _apply_skin() -> void:
 		_cursor_material.set_shader_parameter("rim_color", Settings.color("skin/trail_color"))
 		cursor_mesh.material_override = _cursor_material
 	var sc := float(Settings.get_value("skin/cursor_scale"))
+	_cursor_scale = sc
 	cursor_mesh.scale = Vector3(sc, sc, 1.0)
+	_motion = float(Settings.get_value("display/grid_motion"))
 	var ns := NOTE_SIZE * clampf(float(Settings.get_value("skin/note_size")), 0.4, 1.6)
 	_note_quad.size = Vector2(ns, ns)
 	_hold_box.size = Vector3(ns, ns, 1.0)
@@ -337,8 +350,16 @@ func _apply_skin() -> void:
 # ------------------------------------------------------------------ API for gameplay
 
 func set_cursor(v: Vector2, delta: float) -> void:
+	if delta > 0.0:
+		_cur_vel = _cur_vel.lerp((v - cursor) / delta, 1.0 - exp(-delta * 18.0))
 	cursor = v
 	cursor_mesh.position = Vector3(v.x, v.y, 0.03)
+	# Momentum: stretch the cursor up to 30% along its direction of travel.
+	var speed := _cur_vel.length()
+	var stretch := 1.0 + clampf(speed * 0.025, 0.0, 0.3) * _motion
+	if speed > 0.5:
+		cursor_mesh.rotation.z = atan2(_cur_vel.y, _cur_vel.x)
+	cursor_mesh.scale = Vector3(_cursor_scale * stretch, _cursor_scale / sqrt(stretch), 1.0)
 	trail.push_point(Vector3(v.x, v.y, 0.02), delta)
 	grid_mat.set_shader_parameter("cursor", v)
 	var target := Vector3(v.x * _follow, v.y * _follow, CAMERA_Z)
@@ -396,6 +417,8 @@ func place_note(m: MeshInstance3D, grid_pos: Vector2, z: float, fade: float, fla
 
 
 func hit_fx(grid_pos: Vector2) -> void:
+	_rec_v -= 2.6          # kick the recoil spring: the plane gives under the hit
+	_rec_dir = grid_pos
 	_hit_flash = 1.0
 	_hit_pulse = 1.0
 	if bool(Settings.get_value("display/fov_kick")):
@@ -417,6 +440,21 @@ func hit_fx(grid_pos: Vector2) -> void:
 		wm.visible = true
 
 
+## Damped spring (k=190, c=15: one small overshoot) for recoil, smoothed lean for tilt.
+func _update_plane(delta: float) -> void:
+	if grid_node == null:
+		return
+	var dt := minf(delta, 1.0 / 30.0)
+	_rec_v += (-190.0 * _rec - 15.0 * _rec_v) * dt
+	_rec += _rec_v * dt
+	var lean := Vector2(clampf(_cur_vel.x * 0.01, -0.05, 0.05), clampf(_cur_vel.y * 0.01, -0.05, 0.05))
+	_tilt = _tilt.lerp(lean, 1.0 - exp(-dt * 10.0))
+	var m := _motion
+	grid_node.position.z = _rec * 0.05 * m
+	grid_node.rotation.x = (-_tilt.y + _rec_dir.y * _rec * 0.035) * m
+	grid_node.rotation.y = (_tilt.x - _rec_dir.x * _rec * 0.035) * m
+
+
 func miss_fx() -> void:
 	_miss_flash = 1.0
 
@@ -426,6 +464,7 @@ func miss_flash_amount() -> float:
 
 
 func update_fx(delta: float, t: float, bpm: float) -> void:
+	_update_plane(delta)
 	for wv in _waves:
 		if float(wv[1]) < 1.0:
 			wv[1] = float(wv[1]) + delta * 3.2

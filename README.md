@@ -7,6 +7,23 @@ beatmaps, Godot import and a signed Android APK. You do not need a PC.
 
 ![Screens](docs/screenshots.png)
 
+## Release builds
+
+* **Bundled music is original.** The public `Prism.apk` ships only songs synthesised by
+  `tools/make_starter_track.py` (Prism Drive, Glass Horizon, Voltage Bloom) plus
+  anything in `songs/`. The CI fetches osu! songs only for the private dev build.
+  Players get everything else on the phone from the Online Hub.
+* **Versioned release:** go to **Actions → Build Prism APK → Run workflow** and set
+  `release_version` (e.g. `1.0.0`). This publishes **Prism v1.0.0** under tag
+  `v1.0.0`, alongside the rolling `latest` build.
+* **Signing with your own key:** add the repository secrets `ANDROID_KEYSTORE_BASE64`
+  (`base64 -w0 my.keystore`), `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and
+  (if different) `ANDROID_KEY_PASSWORD`. The public build then exports in release
+  mode with that key. Without the secrets it keeps using the cached generated key.
+  Changing keys means players uninstall the old build once.
+* **Credits & Privacy:** see Settings → Profile & Data. Fonts: Inter and Chakra
+  Petch (SIL OFL 1.1), in `game/fonts/`.
+
 ## Install it on your phone
 
 1. Open the repository's **Releases** page and tap **Prism.apk** under the release named
@@ -245,5 +262,5 @@ and songs you download in the app, for your own personal use.
 
 ## Credits
 
-The Inter typeface is by Rasmus Andersson, licensed under the SIL Open Font
-License (`game/fonts/OFL-Inter.txt`).
+The Inter typeface is by Rasmus Andersson, and Chakra Petch is by Cadson Demak.
+Both are licensed under the SIL Open Font License (`game/fonts/OFL-*.txt`).

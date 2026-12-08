@@ -61,6 +61,7 @@ var _pills: Array[Button] = []
 var _thumb_queue: Array = []      # [set_id, holder Control]
 var _thumb_free: Array[HTTPRequest] = []
 var catalog_path := CATALOG_PATH   # tests point this at a sample catalog
+var _offline_fails := 0
 var _catalog: Array = []
 var _popular: Array = []    # most-played songs, in rank order (catalog "popular")
 var _extreme: Array = []    # famous 6+ star maps, in rank order (catalog "extreme")
@@ -151,7 +152,7 @@ func _build() -> void:
 	hv.add_theme_constant_override("separation", -2)
 	head.add_child(hv)
 	hv.add_child(UI.label("Online Song Hub", 26, P.ICE))
-	hv.add_child(UI.label("Ranked & loved maps across genres from public osu! mirrors, with cover art, converted to 3x3 on your phone.", 14, P.STEEL))
+	hv.add_child(UI.label("Ranked and loved osu! sets, converted to 3x3 on download.", 14, P.STEEL))
 	head.add_child(UI.spacer())
 	_search = LineEdit.new()
 	_search.placeholder_text = "Search songs, artists, mappers"
@@ -262,11 +263,11 @@ func _filter_catalog() -> void:
 			if _installed(s):
 				have += 1
 		if _mode == "extreme":
-			_status.text = "%d of the hardest famous maps (6+ stars on osu!), most played first. Try their Insane difficulty. You have %d." % [_extreme.size(), have]
+			_status.text = "%d sets at 6+ stars, most played first. Play them on Insane. %d installed." % [_extreme.size(), have]
 		else:
-			_status.text = "The %d most-played rhythm game songs on osu!, ranked by plays. You have %d. Download all queues the rest." % [_popular.size(), have]
+			_status.text = "Top %d by plays. %d installed. Download all grabs the rest." % [_popular.size(), have]
 	else:
-		_status.text = "%d songs in the library%s. Tap DOWNLOAD to install one, or queue 10 at a time." % [
+		_status.text = "%d songs%s. DOWNLOAD one, or queue 10." % [
 			_results.size(), "" if _genre_filter.is_empty() else " (" + ", ".join(_genre_filter) + ")"]
 	_status.add_theme_color_override("font_color", P.STEEL)
 	_render()
@@ -378,7 +379,7 @@ func _render() -> void:
 			_render())
 		_grid.add_child(more)
 	if not _results.is_empty() and shown == 0:
-		_grid.add_child(UI.label("Nothing at 140+ BPM here. Turn off the BPM filter or search for something else.", 16, P.STEEL))
+		_grid.add_child(UI.label("Nothing at 140+ BPM. Turn the filter off or search again.", 16, P.STEEL))
 
 
 # ------------------------------------------------------------------ cover thumbnails
@@ -562,7 +563,10 @@ func _request_download() -> void:
 		if _http_dl.request(url, PackedStringArray(UA)) == OK:
 			return
 		_dl_try += 1
-	_fail_download("every mirror refused the download")
+	if _offline_fails >= 2:
+		_fail_download("you look offline. Check your connection and try again")
+	else:
+		_fail_download("no mirror has this set right now")
 
 
 func _process(_delta: float) -> void:
@@ -587,6 +591,8 @@ func _on_download_done(result: int, code: int, _headers: PackedStringArray, _bod
 			f.close()
 	if not ok:
 		DirAccess.remove_absolute(path)
+		if result in [HTTPRequest.RESULT_CANT_CONNECT, HTTPRequest.RESULT_CANT_RESOLVE, HTTPRequest.RESULT_NO_RESPONSE]:
+			_offline_fails += 1
 		_dl_try += 1
 		_request_download()
 		return
@@ -599,6 +605,7 @@ func _on_download_done(result: int, code: int, _headers: PackedStringArray, _bod
 
 func _install(path: String) -> void:
 	var id: int = _dl_set["id"]
+	_offline_fails = 0
 	var got := OsuParser.read_osz(path)
 	DirAccess.remove_absolute(path)   # never keep the archive
 	if got.has("error"):
@@ -627,8 +634,10 @@ func _install(path: String) -> void:
 
 func _fail_download(reason: String) -> void:
 	var id: int = _dl_set.get("id", -1)
+	_offline_fails = 0
 	_status.text = "Download failed: %s" % reason
 	_status.add_theme_color_override("font_color", P.CRIMSON)
+	UI.toast(self, "Couldn't get \"%s\": %s." % [String(_dl_set.get("title", "song")).left(40), reason], P.CRIMSON)
 	_set_card_state(id, "failed")
 	_next_download()
 

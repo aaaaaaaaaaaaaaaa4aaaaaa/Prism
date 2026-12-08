@@ -9,6 +9,7 @@ const MAX_SIZE := {"cursors": 256, "notes": 256, "backgrounds": 1920}
 
 static var _cache := {}
 static var _thumbs := {}
+static var _pending := {}    # key -> Array[Callable] waiting for a background decode
 
 
 static func dir_for(kind: String) -> String:
@@ -105,3 +106,39 @@ static func thumbnail(path: String, px: int = 128) -> Texture2D:
 	var tex := ImageTexture.create_from_image(img)
 	_thumbs[key] = tex
 	return tex
+
+
+## Cached thumbnail now, or null + a background decode that calls `done(tex)` on the
+## main thread when ready (done(null) if the file is missing or corrupt).
+## res:// covers are imported textures and load synchronously.
+static func thumbnail_async(path: String, px: int, done: Callable) -> Texture2D:
+	var key := "%s@%d" % [path, px]
+	if path == "" or _thumbs.has(key) or not path.begins_with("user://"):
+		return thumbnail(path, px)
+	if _pending.has(key):
+		(_pending[key] as Array).append(done)
+		return null
+	_pending[key] = [done]
+	var abs_path := ProjectSettings.globalize_path(path)
+	WorkerThreadPool.add_task(func() -> void:
+		var img := Image.load_from_file(abs_path) if FileAccess.file_exists(path) else null
+		if img != null and not img.is_empty():
+			var sc := float(px) / float(mini(img.get_width(), img.get_height()))
+			if sc < 1.0:
+				img.resize(maxi(px, roundi(img.get_width() * sc)), maxi(px, roundi(img.get_height() * sc)), Image.INTERPOLATE_BILINEAR)
+			var side := mini(img.get_width(), img.get_height())
+			img = img.get_region(Rect2i((img.get_width() - side) / 2, (img.get_height() - side) / 2, side, side))
+		else:
+			img = null
+		_finish_async.call_deferred(key, img))
+	return null
+
+
+static func _finish_async(key: String, img: Image) -> void:
+	var tex: Texture2D = ImageTexture.create_from_image(img) if img != null else null
+	if tex != null:
+		_thumbs[key] = tex
+	for cb in _pending.get(key, []):
+		if (cb as Callable).is_valid():
+			(cb as Callable).call(tex)
+	_pending.erase(key)

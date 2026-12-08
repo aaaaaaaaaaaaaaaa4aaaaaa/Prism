@@ -304,7 +304,7 @@ func _build_list() -> Control:
 	_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_list.add_theme_constant_override("separation", 8)
 	scroll.add_child(_list)
-	_empty = UI.label("No maps match. Clear the search or download songs from the Online Hub.", 18, P.STEEL)
+	_empty = UI.label("No maps here. Clear the search or grab some from the Hub.", 18, P.STEEL)
 	_empty.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	v.add_child(_empty)
 	return v
@@ -379,8 +379,16 @@ func _rebuild_list() -> void:
 			5:
 				return int(a["recent"]) < int(b["recent"])
 		return String(fa["title"]).naturalnocasecmp_to(fb["title"]) < 0)
-	for r in rows:
-		_list.add_child(_make_card(r))
+	for i in rows.size():
+		var card := _make_card(rows[i])
+		_list.add_child(card)
+		if i < 14:   # first screenful glides in, staggered (expo ease-out)
+			card.modulate.a = 0.0
+			var inner: Control = card.get_child(0)
+			inner.position.x = 28.0
+			var tw := card.create_tween().set_parallel()
+			tw.tween_property(card, "modulate:a", 1.0, 0.22).set_delay(i * 0.018)
+			tw.tween_property(inner, "position:x", 0.0, 0.42).set_delay(i * 0.018).set_trans(Tween.TRANS_EXPO).set_ease(Tween.EASE_OUT)
 	_empty.visible = rows.is_empty()
 	_highlight_card()
 
@@ -445,13 +453,16 @@ func _make_card(r: Dictionary) -> Control:
 	return wrap
 
 
+## Resting cards are plain charcoal with a 1px structural border; the difficulty
+## colour stays in the stars and cover. The selected card takes the colour:
+## tinted fill, coloured border and a 3px spine.
 func _card_style(col: Color, active: bool) -> StyleBoxFlat:
-	var sb := UI.accent_box(col, 0.0, 16, 0.95 if active else 0.4)
-	sb.bg_color = Color(P.PANEL_SOLID.lerp(col, 0.32 if active else 0.14), 0.92)
-	sb.border_width_left = 5
-	if active:
-		sb.shadow_color = Color(col, 0.35)
-		sb.shadow_size = 10
+	var sb := UI.glass_box(10, 0.97, 0.0)
+	sb.bg_color = P.PANEL_SOLID.lerp(col, 0.16) if active else P.PANEL_SOLID
+	sb.border_color = col if active else P.LINE
+	sb.border_width_left = 3 if active else 1
+	sb.content_margin_top = 0
+	sb.content_margin_bottom = 0
 	return sb
 
 
@@ -565,7 +576,7 @@ func _fill_tab() -> void:
 	if _tab_scores.button_pressed:
 		var rows := ProfileManager.leaderboard(_current["id"])
 		if rows.is_empty():
-			_tab_body.add_child(UI.label("No local scores yet. Be the first!", 16, P.STEEL))
+			_tab_body.add_child(UI.label("No scores yet.", 16, P.STEEL))
 		for i in rows.size():
 			_tab_body.add_child(_score_row(i + 1, rows[i]))
 		return

@@ -189,14 +189,141 @@ def assign_positions(times: list[float], y_hints: list[int], energy: list[float]
 TECH_PATTERNS = ["micro_spiral", "half_zigzag", "cross_jumps", "snake", "reversal"]
 
 
-def positions_for(spec: tuple, times, rows, energy, bpm, seed: int):
+# --------------------------------------------------------------------------- phrasing
+#
+# Music moves in 4-bar phrases (16 beats). Each phrase is classed by its loudness
+# relative to the rest of the song: quiet phrases (verses, breakdowns) are thinned
+# onto the beat grid so they breathe; loud phrases (drops, choruses) get one clean
+# geometric shape per bar, repeated, so the player reads a pattern, not a spray.
+
+PHRASE_BEATS = 16
+BAR_BEATS = 4
+# Big shapes for normal spacing, compact ones (one cell per step) for fast notes.
+SHAPES_BIG = {
+    "square": [(0, 0), (2, 0), (2, 2), (0, 2)],
+    "triangle": [(0, 0), (2, 0), (1, 2)],
+    "hourglass": [(0, 0), (2, 0), (0, 2), (2, 2)],
+    "bounce": [(0, 1), (2, 1)],
+}
+SHAPES_SMALL = {
+    "diamond": [(1, 0), (2, 1), (1, 2), (0, 1)],
+    "box": [(0, 0), (1, 0), (1, 1), (0, 1)],
+    "box_r": [(1, 1), (2, 1), (2, 2), (1, 2)],
+    "zigzag": [(0, 0), (1, 1), (2, 0), (1, 1)],
+}
+
+
+def phrase_index(t: float, bpm: float, grid0: float) -> tuple[int, int]:
+    """(phrase number, bar number) of a time on the song's beat grid."""
+    beat = (t - grid0) * bpm / 60.0
+    return int(beat // PHRASE_BEATS), int(beat // BAR_BEATS)
+
+
+def phrase_classes(times: list[float], energy: list[float], bpm: float, grid0: float) -> list[str]:
+    """'quiet' / 'mid' / 'loud' per note, from its phrase's mean loudness vs the song."""
+    if not times:
+        return []
+    by_phrase: dict[int, list[float]] = {}
+    for t, e in zip(times, energy):
+        by_phrase.setdefault(phrase_index(t, bpm, grid0)[0], []).append(e)
+    means = sorted(sum(v) / len(v) for v in by_phrase.values())
+    lo = means[len(means) // 3]
+    hi = means[(2 * len(means)) // 3]
+    cls = {}
+    for k, v in by_phrase.items():
+        m = sum(v) / len(v)
+        cls[k] = "quiet" if m < lo else ("loud" if m >= hi and hi > lo else "mid")
+    return [cls[phrase_index(t, bpm, grid0)[0]] for t in times]
+
+
+def thin_quiet_phrases(events: list[tuple[float, float]], classes: list[str], bpm: float,
+                       grid0: float, keep_division: float) -> tuple[list, list]:
+    """In quiet phrases keep only notes near the beat grid (keep_division beats,
+    e.g. 1.0 = on the beat, 0.5 = beats and offbeats). Holds always stay, and a
+    phrase never drops below 4 notes."""
+    beat = 60.0 / max(bpm, 1.0)
+    keep = []
+    counts: dict[int, int] = {}
+    for (t, h), c in zip(events, classes):
+        counts[phrase_index(t, bpm, grid0)[0]] = counts.get(phrase_index(t, bpm, grid0)[0], 0) + 1
+    for (t, h), c in zip(events, classes):
+        if c != "quiet" or h > 0:
+            keep.append(True)
+            continue
+        pos = (t - grid0) / beat / keep_division
+        near = abs(pos - round(pos)) * keep_division * beat <= 0.035 + 0.06 * beat
+        keep.append(near)
+    # Never gut a phrase completely.
+    by_p: dict[int, list[int]] = {}
+    for i, (t, _) in enumerate(events):
+        by_p.setdefault(phrase_index(t, bpm, grid0)[0], []).append(i)
+    for idxs in by_p.values():
+        kept = [i for i in idxs if keep[i]]
+        if len(kept) < 4:
+            for i in idxs[: max(4, len(kept))]:
+                keep[i] = True
+    ev = [e for e, k in zip(events, keep) if k]
+    cl = [c for c, k in zip(classes, keep) if k]
+    return ev, cl
+
+
+def apply_phrase_shapes(times: list[float], positions: list, classes: list[str], bpm: float,
+                        grid0: float, seed: int) -> list:
+    """Loud phrases: one shape per 2 bars, walked vertex by vertex, starting at the
+    vertex nearest the previous note; the second bar repeats it mirrored."""
+    rng = random.Random(seed * 31 + 5)
+    out = list(positions)
+    shape: list = []
+    vi = 0
+    cur_block = None
+    mirror = False
+    for i, t in enumerate(times):
+        if classes[i] != "loud":
+            cur_block = None
+            continue
+        _, bar = phrase_index(t, bpm, grid0)
+        block = bar // 2
+        prev = out[i - 1] if i else (1, 1)
+        if block != cur_block:
+            cur_block = block
+            gaps = [times[j + 1] - times[j] for j in range(i, min(i + 8, len(times) - 1))]
+            fast = bool(gaps) and sorted(gaps)[len(gaps) // 2] < 0.2
+            pool = SHAPES_SMALL if fast else SHAPES_BIG
+            shape = pool[rng.choice(sorted(pool))]
+            vi = min(range(len(shape)), key=lambda k: _cheb(shape[k], prev) + (0.5 if shape[k] == prev else 0))
+            mirror = False
+        elif bar % 2 == 1 and not mirror:
+            mirror = True
+            shape = [(2 - x, y) for x, y in shape]
+        out[i] = shape[vi % len(shape)]
+        vi += 1
+    return fix_teleports(times, out)
+
+
+def fix_teleports(times: list[float], pos: list) -> list:
+    """Same anti-teleport limits as assign_positions, applied after shaping."""
+    out = list(pos)
+    for i in range(1, len(out)):
+        gap = times[i] - times[i - 1]
+        prev, cand = out[i - 1], out[i]
+        if gap < 0.2 and _cheb(prev, cand) > 1:
+            out[i] = _step_toward(prev, cand, 1)
+        elif gap < 0.32 and _cheb(prev, cand) > 2:
+            out[i] = _step_toward(prev, cand, 2)
+    return out
+
+
+def positions_for(spec: tuple, times, rows, energy, bpm, seed: int, classes=None, grid0: float = 0.0):
     """Placement by recipe style: normal flow, tech (off-grid), or insane (jump-heavy)."""
     style = int(spec[6])
     if style == 1:
         return assign_positions_tech(times, rows, energy, bpm, seed=seed)
     if style == 2:  # treat every phrase as high energy: jumps, zigzags, corners
         return assign_positions(times, rows, [max(e, 0.9) for e in energy], bpm, seed=seed)
-    return assign_positions(times, rows, energy, bpm, seed=seed)
+    pos = assign_positions(times, rows, energy, bpm, seed=seed)
+    if classes:
+        pos = apply_phrase_shapes(times, pos, classes, bpm, grid0, seed)
+    return pos
 
 
 def assign_positions_tech(times: list[float], y_hints: list[int], energy: list[float],
@@ -574,14 +701,17 @@ def main(argv: list[str] | None = None) -> int:
                 wav = Path(td) / "analysis.wav"
                 encode_audio(src, ogg, wav)
                 feat = load_features(wav)
+                grid0 = 0.0
                 if osu:
-                    bpm, _ = main_bpm(osu)  # object times are absolute, so offset_ms stays 0
+                    bpm, grid0_ms = main_bpm(osu)  # object times are absolute, so offset_ms stays 0
+                    grid0 = grid0_ms / 1000.0
                     raw_times = [t / 1000.0 for t, *_ in osu["objects"]]
                     mode = f"osu! [{osu['version']}]"
                     preview = osu["preview_ms"] / 1000.0 if osu["preview_ms"] > 0 else feat["preview"]
                 else:
                     bpm, raw_times = onset_times(feat)
                     mode, preview = "audio onsets", feat["preview"]
+                    grid0 = raw_times[0] if raw_times else 0.0
                 if not osu:
                     # Fake an osu!-like object list from the onsets so the same recipes apply.
                     osu = {"objects": [(t * 1000.0, 256, 192, 1, t * 1000.0, 1) for t in raw_times]}
@@ -589,6 +719,14 @@ def main(argv: list[str] | None = None) -> int:
                 for d_i, spec in enumerate(DIFFICULTIES):
                     name = spec[0]
                     events = build_events(osu, bpm, spec)
+                    style = int(spec[6])
+                    classes = None
+                    if style == 0 and events:
+                        # Quiet phrases breathe on the beat grid (Hard keeps offbeats).
+                        _, e0 = hints_for(feat, [e[0] for e in events])
+                        classes = phrase_classes([e[0] for e in events], e0, bpm, grid0)
+                        events, classes = thin_quiet_phrases(events, classes, bpm, grid0,
+                                                             0.5 if spec[1] <= 0.25 else 1.0)
                     times = [e[0] for e in events]
                     holds = [e[1] for e in events]
                     if len(times) < 24:
@@ -597,7 +735,8 @@ def main(argv: list[str] | None = None) -> int:
                     rows, energy = hints_for(feat, times)
                     if orow:  # blend the mapper's vertical placement with the spectrum
                         rows = [orow.get(round(t, 3), r) if (k % 3 == 0) else r for k, (t, r) in enumerate(zip(times, rows))]
-                    positions = positions_for(spec, times, rows, energy, bpm, seed=n * 10 + d_i + 7)
+                    positions = positions_for(spec, times, rows, energy, bpm, seed=n * 10 + d_i + 7,
+                                              classes=classes, grid0=grid0)
                     data = build_map(title, artist, bpm, times, positions, feat["duration"], preview,
                                      spec[5], item.get("source"), version=name,
                                      creator=item.get("creator") or "Prism Auto-Mapper", set_key=set_key,
