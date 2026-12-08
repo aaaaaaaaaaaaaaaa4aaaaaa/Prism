@@ -337,7 +337,9 @@ const PRESET_INFO := {
 	"Direct Touch Casual": "Tap the grid, wide windows, No Fail, casual.",
 	"Minimal": "No tunnel or layers, thin notes, dimmed cover only.",
 	"Max Visuals": "Every effect on: rays, nebula, strong glow, long trail.",
-	"Battery Saver": "60 FPS, no glow, no tunnel or backdrop layers.",
+	"Battery Saver": "60 FPS, 70% render scale, no glow or backdrop layers.",
+	"Insane Ready": "Clean reads for hard maps: smaller notes, calm camera, no judgement text.",
+	"Cinematic": "Fast tunnel, big beat pulse, swaying camera, stars + aurora.",
 }
 
 
@@ -375,6 +377,20 @@ func _presets_row() -> Control:
 			Settings.apply_preset(pn)
 			UI.toast(self, "Preset applied: %s" % pn))
 		grid.add_child(b)
+	v.add_child(UI.label("Color themes", 16, P.ICE))
+	var themes := HFlowContainer.new()
+	themes.add_theme_constant_override("h_separation", 8)
+	themes.add_theme_constant_override("v_separation", 8)
+	v.add_child(themes)
+	for theme_name in Settings.COLOR_THEMES:
+		var cols: Array = Settings.COLOR_THEMES[theme_name]
+		var tb := UI.chip(theme_name, false, Color(cols[0]), 15)
+		tb.toggle_mode = false
+		var tn: String = theme_name
+		tb.pressed.connect(func() -> void:
+			Settings.apply_theme(tn)
+			UI.toast(self, "Theme applied: %s" % tn))
+		themes.add_child(tb)
 	v.add_child(UI.label("Your presets", 16, P.ICE))
 	var mine := Settings.user_presets()
 	if mine.is_empty():

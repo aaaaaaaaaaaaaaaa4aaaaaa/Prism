@@ -12,11 +12,11 @@ const FPS_CHOICES := ["60", "90", "120", "Uncapped"]
 const FPS_VALUES := [60, 90, 120, 0]
 const CONTROL_MODES := ["Relative Trackpad", "Direct Touch / Swipe", "Side Joystick"]
 const CONTROL_SHORT := ["Trackpad", "Direct", "Joystick"]
-const CURSOR_STYLES := ["Prism Orb", "Soft Glow", "Crisp Dot", "Star", "Ring", "Crosshair", "Custom Image"]
-const NOTE_STYLES := ["Neon Square", "Solid", "Thin Frame", "Gradient", "Directional", "Circle", "Hexagon", "Custom Image"]
+const CURSOR_STYLES := ["Prism Orb", "Soft Glow", "Crisp Dot", "Star", "Ring", "Crosshair", "Square", "Diamond", "Comet", "Custom Image"]
+const NOTE_STYLES := ["Neon Square", "Solid", "Thin Frame", "Gradient", "Directional", "Circle", "Hexagon", "Diamond", "Orb", "Brackets", "Custom Image"]
 const HIT_EFFECTS := ["Burst", "Shockwave", "Burst + Shockwave", "None"]
-const CURSOR_CUSTOM := 6
-const NOTE_CUSTOM := 7
+const CURSOR_CUSTOM := 9
+const NOTE_CUSTOM := 10
 const GRID_STYLES := ["None", "Corners", "Border", "Full Grid"]
 ## Swatches offered by "color" settings (brand palette + a few extras).
 const SWATCHES := ["#00F0FF", "#FF2A85", "#FFE600", "#F4F7FF", "#FF334B", "#A54BFF", "#2EE59D", "#FF8A3D"]
@@ -38,7 +38,7 @@ const DEFAULTS := {
 	"controls/haptics": true,
 	"controls/smoothing": 0.35,
 	"controls/joy_side": 1,
-	"meta/settings_rev": 3,
+	"meta/settings_rev": 4,
 	"controls/joy_radius": 120,
 	"controls/joy_deadzone": 0.08,
 	"controls/joy_curve": 1.3,
@@ -48,6 +48,7 @@ const DEFAULTS := {
 	"controls/gamepad": true,
 	"display/target_fps": 2,
 	"display/glow": 1.0,
+	"display/render_scale": 1.0,
 	"display/fov_kick": true,
 	"display/fov_kick_strength": 1.0,
 	"display/cursor_trail": true,
@@ -149,6 +150,7 @@ const SCHEMA := [
 	{"section": "skin", "key": "display/camera_follow", "label": "Camera Follow", "type": "slider", "min": 0.0, "max": 2.0, "step": 0.05, "fmt": "x", "hint": "How much the view leans toward the cursor. 0 = locked camera."},
 	{"section": "skin", "key": "display/miss_flash", "label": "Miss Flash", "type": "slider", "min": 0.0, "max": 1.0, "step": 0.05, "fmt": "pct"},
 	{"section": "skin", "key": "display/glow", "label": "Glow Intensity", "type": "slider", "min": 0.0, "max": 2.0, "step": 0.05, "fmt": "x"},
+	{"section": "skin", "key": "display/render_scale", "label": "Render Scale (3D)", "type": "slider", "min": 0.5, "max": 1.0, "step": 0.05, "fmt": "pct", "hint": "Lower = smoother and cooler on weaker phones. Menus and text stay sharp."},
 	{"section": "skin", "key": "display/target_fps", "label": "Target FPS", "type": "choice", "options": FPS_CHOICES},
 	{"section": "hud", "key": "hud/combo", "label": "Combo Counter", "type": "toggle"},
 	{"section": "hud", "key": "hud/accuracy", "label": "Accuracy %", "type": "toggle"},
@@ -192,7 +194,12 @@ const BUILTIN_PRESETS := {
 	"Max Visuals": {"visuals/tunnel_speed": 1.6, "visuals/beat_pulse": 1.5, "visuals/tunnel": true, "visuals/rays": true, "visuals/nebula": true, "display/glow": 1.6,
 		"skin/note_style": 3, "skin/cursor_style": 0, "skin/trail_length": 0.26, "display/fov_kick": true,
 		"display/fov_kick_strength": 1.5, "visuals/dim": 0.6, "skin/grid_style": 2},
-	"Battery Saver": {"visuals/tunnel_speed": 0.6, "display/target_fps": 0, "display/glow": 0.0, "visuals/tunnel": false, "visuals/rays": false,
+	"Insane Ready": {"controls/smoothing": 0.2, "controls/use_map_approach": true, "skin/note_size": 0.9,
+		"display/fov_kick": false, "display/miss_flash": 0.4, "hud/judgements": false, "display/camera_follow": 0.6,
+		"visuals/beat_pulse": 0.6, "skin/trail_length": 0.1, "display/hit_error_bar": true},
+	"Cinematic": {"visuals/tunnel_speed": 1.3, "visuals/beat_pulse": 1.6, "display/camera_follow": 1.6,
+		"visuals/aurora": true, "visuals/stars": true, "display/glow": 1.4, "skin/trail_length": 0.3, "skin/hit_effect": 2},
+	"Battery Saver": {"display/render_scale": 0.7, "visuals/tunnel_speed": 0.6, "display/target_fps": 0, "display/glow": 0.0, "visuals/tunnel": false, "visuals/rays": false,
 		"visuals/nebula": false,
 	"visuals/stars": false,
 	"visuals/aurora": false,
@@ -234,6 +241,12 @@ func load_settings() -> void:
 			# Rev 3 reordered the hit sounds (new default "Prism"). Old default Click -> Prism.
 			var old_map := {0: 0, 1: 5, 2: 6, 3: 7, 4: 8}
 			values["audio/hit_sound"] = int(old_map.get(int(cfg.get_value("audio", "hit_sound")), 0))
+		if rev < 4:
+			# Rev 4 added note/cursor styles before "Custom Image": keep custom skins selected.
+			if int(values["skin/note_style"]) == 7:
+				values["skin/note_style"] = NOTE_CUSTOM
+			if int(values["skin/cursor_style"]) == 6:
+				values["skin/cursor_style"] = CURSOR_CUSTOM
 	values["meta/settings_rev"] = DEFAULTS["meta/settings_rev"]
 	apply_all()
 
@@ -301,9 +314,43 @@ func _apply(key: String) -> void:
 			AudioServer.set_bus_volume_db(0, linear_to_db_safe(float(values[key])))
 		"display/target_fps":
 			Engine.max_fps = FPS_VALUES[clampi(int(values[key]), 0, FPS_VALUES.size() - 1)]
+		"display/render_scale":
+			# 3D resolution: below 100% renders the tunnel at fewer pixels (big GPU/battery
+			# saving on phones); the UI stays sharp.
+			var tree := Engine.get_main_loop() as SceneTree
+			if tree != null and tree.root != null:
+				tree.root.scaling_3d_scale = clampf(float(values[key]), 0.5, 1.0)
 
 
 # ---- presets ---------------------------------------------------------------
+
+## Color themes: note, cursor, trail and grid colors plus the background tint, in one tap.
+const COLOR_THEMES := {
+	"Prism": ["#FF2A85", "#FFE600", "#00F0FF", "#00F0FF", [1.0, 1.0, 1.0]],
+	"Sunset": ["#FF6B3D", "#FFD166", "#FF2A85", "#FFB347", [1.0, 0.75, 0.6]],
+	"Mint": ["#2EE59D", "#F4F7FF", "#00F0FF", "#2EE59D", [0.7, 1.0, 0.9]],
+	"Vaporwave": ["#FF71CE", "#01CDFE", "#B967FF", "#05FFA1", [0.9, 0.7, 1.0]],
+	"Mono": ["#F4F7FF", "#F4F7FF", "#8A94B0", "#8A94B0", [0.85, 0.85, 0.9]],
+	"Inferno": ["#FF334B", "#FFE600", "#FF8A3D", "#FF334B", [1.0, 0.55, 0.45]],
+	"Ocean": ["#3DA5FF", "#B4F8FF", "#00F0FF", "#3D7BFF", [0.55, 0.8, 1.0]],
+	"Sakura": ["#FFB7D5", "#FFFFFF", "#FF7EB9", "#FFB7D5", [1.0, 0.8, 0.9]],
+	"Toxic": ["#B6FF00", "#00F0FF", "#B6FF00", "#6BFF3D", [0.75, 1.0, 0.6]],
+}
+
+
+func apply_theme(theme_name: String) -> bool:
+	if not COLOR_THEMES.has(theme_name):
+		return false
+	var t: Array = COLOR_THEMES[theme_name]
+	set_value("skin/note_color", t[0])
+	set_value("skin/cursor_color", t[1])
+	set_value("skin/trail_color", t[2])
+	set_value("skin/grid_color", t[3])
+	set_value("visuals/tint_r", t[4][0])
+	set_value("visuals/tint_g", t[4][1])
+	set_value("visuals/tint_b", t[4][2])
+	return true
+
 
 func user_presets() -> Dictionary:
 	if not FileAccess.file_exists(preset_path):

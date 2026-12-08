@@ -257,6 +257,10 @@ func _build_list() -> Control:
 		Settings.set_value("library/sort", i)
 		_rebuild_list())
 	top.add_child(_sort)
+	var shuffle := UI.icon_button("restart", "Random", 15, P.ICE, 46)
+	shuffle.tooltip_text = "Pick a random song from this list"
+	shuffle.pressed.connect(_random_song)
+	top.add_child(shuffle)
 
 	var chips := HBoxContainer.new()
 	chips.add_theme_constant_override("separation", 6)
@@ -437,6 +441,7 @@ func _make_card(r: Dictionary) -> Control:
 	var key: String = r["key"]
 	b.pressed.connect(func() -> void: _on_card(key))
 	_cards[key] = {"wrap": wrap, "button": b, "color": col}
+	wrap.set_meta("set_key", key)
 	return wrap
 
 
@@ -477,6 +482,20 @@ func _on_card(key: String) -> void:
 	_select(best, true)
 
 
+## Random pick among the songs currently listed (respects search, filters and stars).
+func _random_song() -> void:
+	var keys: Array = []
+	for c in _list.get_children():
+		if c.has_meta("set_key"):
+			keys.append(c.get_meta("set_key"))
+	if keys.is_empty():
+		return
+	var cur: String = _current.get("set_key", "")
+	if keys.size() > 1:
+		keys.erase(cur)
+	_on_card(keys[randi() % keys.size()])
+
+
 # ------------------------------------------------------------------ inspector
 
 func _select(song: Dictionary, restart_preview: bool) -> void:
@@ -504,7 +523,7 @@ func _select(song: Dictionary, restart_preview: bool) -> void:
 	for c in _stats_row.get_children():
 		c.queue_free()
 	_stat(_stats_row, "star", "%.2f" % stars, col)
-	_stat(_stats_row, "maps", "%d notes" % song["notes"].size(), P.ICE)
+	_stat(_stats_row, "maps", "%d notes" % int(song.get("note_count", 0)), P.ICE)
 	_stat(_stats_row, "clock", UI.format_time(song["duration_ms"]), P.ICE)
 	_stat(_stats_row, "audio", "%d BPM" % roundi(song["bpm"]), P.ICE)
 	for c in _diff_chips.get_children():
@@ -556,7 +575,7 @@ func _fill_tab() -> void:
 		["Approach", "%d ms (map: %d ms)" % [Settings.effective_approach_ms(int(_current["approach_time_ms"])), int(_current["approach_time_ms"])]],
 		["Your best", "—" if best.is_empty() else "%s  ·  %.2f%%  ·  %d  ·  %s" % [best.get("best_grade", "-"), float(best.get("best_accuracy", 0)) * 100.0, int(best.get("best_score", 0)), UI.format_pp(float(best.get("best_pp", 0)))]],
 		["Plays", str(int(best.get("plays", 0)))],
-		["PP if SS", UI.format_pp(Rank.play_pp(float(_current["difficulty"]), 1.0, _current["notes"].size(), _current["notes"].size(), "SS", _speed()))],
+		["PP if SS", UI.format_pp(Rank.play_pp(float(_current["difficulty"]), 1.0, int(_current.get("note_count", 0)), int(_current.get("note_count", 0)), "SS", _speed()))],
 	]
 	for l in lines:
 		var r := HBoxContainer.new()

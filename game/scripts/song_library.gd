@@ -16,6 +16,15 @@ var last_result: Dictionary = {}
 
 var scanned := false
 
+## Library index cache: scanning keeps only metadata (no note arrays) and remembers
+## it per map.json, keyed by file size, so later launches skip re-parsing maps.
+const INDEX_CACHE := "user://cache/library_index.json"
+const INDEX_VERSION := 1
+const _INT_KEYS := ["approach_time_ms", "preview_ms", "duration_ms", "note_count"]
+var _index := {}          # folder -> {"size": int, "meta": Dictionary}
+var _index_dirty := false
+var _index_loaded := false
+
 
 func _ready() -> void:
 	DirAccess.make_dir_recursive_absolute("user://beatmaps")
@@ -30,16 +39,18 @@ func scan_async(progress: Callable = Callable()) -> void:
 			continue
 		for sub in dir.get_directories():
 			folders.append(root + "/" + sub)
+	_load_index()
 	var found: Array[Dictionary] = []
 	for i in folders.size():
-		var song := read_song(folders[i])
+		var song := _meta(folders[i])
 		if not song.is_empty():
 			found.append(song)
-		if i % 6 == 5:
+		if i % 12 == 11:
 			if progress.is_valid():
 				progress.call(float(i + 1) / folders.size())
 			await get_tree().process_frame
 	songs = found
+	_save_index(folders)
 	_sort_and_finish("")
 	if progress.is_valid():
 		progress.call(1.0)
@@ -50,15 +61,81 @@ func scan() -> void:
 	if not songs.is_empty():
 		keep_id = selected().get("id", "")
 	songs.clear()
+	_load_index()
+	var folders: Array = []
 	for root in ROOTS:
 		var dir := DirAccess.open(root)
 		if dir == null:
 			continue
 		for sub in dir.get_directories():
-			var song := read_song(root + "/" + sub)
+			folders.append(root + "/" + sub)
+			var song := _meta(root + "/" + sub)
 			if not song.is_empty():
 				songs.append(song)
+	_save_index(folders)
 	_sort_and_finish(keep_id)
+
+
+## Notes are loaded only when a map is played (saves memory and startup time).
+func ensure_notes(song: Dictionary) -> Array:
+	if not song.has("notes"):
+		var full := read_song(String(song.get("folder", "")))
+		song["notes"] = full.get("notes", [])
+	return song["notes"]
+
+
+## Frees the note array of a map that is no longer being played.
+func drop_notes(song: Dictionary) -> void:
+	if song.has("folder"):
+		song.erase("notes")
+
+
+static func _file_size(path: String) -> int:
+	var f := FileAccess.open(path, FileAccess.READ)
+	return f.get_length() if f != null else -1
+
+
+func _meta(folder: String) -> Dictionary:
+	var size := _file_size(folder + "/map.json")
+	if size < 0:
+		return {}
+	var c: Dictionary = _index.get(folder, {})
+	if not c.is_empty() and int(c.get("size", -2)) == size:
+		var m: Dictionary = (c["meta"] as Dictionary).duplicate()
+		for k in _INT_KEYS:
+			if m.has(k):
+				m[k] = int(m[k])
+		return m
+	var meta := read_song(folder, false)
+	if not meta.is_empty():
+		_index[folder] = {"size": size, "meta": meta}
+		_index_dirty = true
+	return meta
+
+
+func _load_index() -> void:
+	if _index_loaded:
+		return
+	_index_loaded = true
+	if not FileAccess.file_exists(INDEX_CACHE):
+		return
+	var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(INDEX_CACHE))
+	if parsed is Dictionary and int(parsed.get("v", 0)) == INDEX_VERSION and parsed.get("maps") is Dictionary:
+		_index = parsed["maps"]
+
+
+func _save_index(folders: Array) -> void:
+	for k in _index.keys():   # forget maps that were deleted
+		if not (k in folders):
+			_index.erase(k)
+			_index_dirty = true
+	if not _index_dirty:
+		return
+	DirAccess.make_dir_recursive_absolute(INDEX_CACHE.get_base_dir())
+	var f := FileAccess.open(INDEX_CACHE, FileAccess.WRITE)
+	if f != null:
+		f.store_string(JSON.stringify({"v": INDEX_VERSION, "maps": _index}))
+		_index_dirty = false
 
 
 func _sort_and_finish(keep_id: String) -> void:
@@ -76,7 +153,7 @@ func _sort_and_finish(keep_id: String) -> void:
 	library_changed.emit()
 
 
-func read_song(folder: String) -> Dictionary:
+func read_song(folder: String, with_notes: bool = true) -> Dictionary:
 	var map_path := folder + "/map.json"
 	if not FileAccess.file_exists(map_path):
 		return {}
@@ -102,7 +179,15 @@ func read_song(folder: String) -> Dictionary:
 			cover_path = "res://" + cover_path.trim_prefix("res:/")
 	var notes: Array[Dictionary] = []
 	var offset_ms := int(data.get("offset_ms", 0))
+	var note_count := 0
+	var last_ms := 0.0
 	for n in data.get("notes", []):
+		if typeof(n) == TYPE_DICTIONARY:
+			note_count += 1
+			last_ms = maxf(last_ms, float(n.get("time_ms", 0)) + offset_ms)
+	if note_count == 0:
+		return {}
+	for n in (data.get("notes", []) if with_notes else []):
 		if typeof(n) != TYPE_DICTIONARY:
 			continue
 		notes.append({
@@ -112,12 +197,10 @@ func read_song(folder: String) -> Dictionary:
 			"h": maxf(float(n.get("hold_ms", 0)) / 1000.0, 0.0),
 		})
 	notes.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return a["t"] < b["t"])
-	if notes.is_empty():
-		return {}
 	var is_user := folder.begins_with("user://")
 	var folder_name := folder.get_file()
 	var source := str(data.get("source", ""))
-	return {
+	var out := {
 		"id": folder_name,
 		"folder": folder,
 		"audio_path": audio_path,
@@ -137,11 +220,14 @@ func read_song(folder: String) -> Dictionary:
 		"difficulty": float(data.get("difficulty", 1.0)),
 		"approach_time_ms": int(data.get("approach_time_ms", 750)),
 		"preview_ms": int(data.get("preview_ms", -1)),
-		"duration_ms": int(data.get("duration_ms", int(notes[-1]["t"] * 1000.0) + 2000)),
-		"notes": notes,
+		"duration_ms": int(data.get("duration_ms", int(last_ms) + 2000)),
+		"note_count": note_count,
 		"starter": folder_name.begins_with("starter_track"),
 		"is_user": is_user,
 	}
+	if with_notes:
+		out["notes"] = notes
+	return out
 
 
 func _find_audio(folder: String) -> String:
@@ -187,6 +273,11 @@ func load_stream(song: Dictionary) -> AudioStream:
 ## Cover art texture for a song (cached), or null to fall back to a procedural cover.
 func cover_texture(song: Dictionary) -> Texture2D:
 	return Skins.texture(String(song.get("cover_path", "")))
+
+
+## Cover for small UI cards: a cached square thumbnail (256 px for crisp high-DPI).
+func cover_thumb(song: Dictionary, px: int = 256) -> Texture2D:
+	return Skins.thumbnail(String(song.get("cover_path", "")), px)
 
 
 func selected() -> Dictionary:

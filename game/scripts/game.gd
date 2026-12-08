@@ -102,6 +102,8 @@ var _judge_tween: Tween
 var _outro_tween: Tween
 var _outro_started := false
 var _outro_rect: ColorRect
+var _skip_btn: Button
+var _offset_hint_ms := 0
 var _hud_widgets: Array = []      # HUD children (not overlays) faded by the outro / CLEAN mode
 var _combo_tween: Tween
 
@@ -309,6 +311,15 @@ func _build_hud() -> void:
 	_joy.configure()
 	_joy.visible = _mode == Settings.ControlMode.JOYSTICK and not _auto
 	_hud.add_child(_joy)
+	_skip_btn = UI.button("SKIP INTRO  ›", 18, P.CYAN)
+	_skip_btn.custom_minimum_size = Vector2(220, 56)
+	_skip_btn.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
+	_skip_btn.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	_skip_btn.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	_skip_btn.offset_bottom = -90
+	_skip_btn.visible = false
+	_skip_btn.pressed.connect(_skip_intro)
+	_hud.add_child(_skip_btn)
 	_outro_rect = ColorRect.new()
 	_outro_rect.color = Color(P.VOID, 0.0)
 	_outro_rect.set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -377,6 +388,7 @@ func _process(delta: float) -> void:
 	stage.update_fx(delta, t, _bpm)
 	_flash_rect.color = Color(P.CRIMSON, stage.miss_flash_amount() * 0.18 * _miss_flash_amt)
 	_update_hud(t)
+	_skip_btn.visible = _can_skip(t)
 	if _state == State.PLAYING and _finish_timer < 0.0 and _judged >= _total_judgments:
 		_start_outro(0.5)
 	_tail_fade()
@@ -672,6 +684,23 @@ func _on_music_finished() -> void:
 		_start_outro(0.0)
 
 
+## Long intros: a SKIP button appears while the first note is 4+ s away.
+func _can_skip(t: float) -> bool:
+	return _state == State.PLAYING and not _paused and _judged == 0 and not _notes.is_empty() \
+		and float(_notes[0]["t"]) - t > 4.0
+
+
+func _skip_intro() -> void:
+	if not _can_skip(_song_time()):
+		return
+	var target := float(_notes[0]["t"]) - 2.0 * _speed + _offset   # audio time, 2 s before the first note
+	if _music.stream != null:
+		_music.seek(target)
+	_last_audio_time = target
+	_clock = target
+	_skip_btn.visible = false
+
+
 ## End of a run: instead of cutting straight to results, the music fades out,
 ## the HUD dissolves and the tunnel dims, then the results card fades in.
 func _start_outro(wait: float) -> void:
@@ -933,7 +962,7 @@ func _finish() -> void:
 		"version": song.get("version", ""), "stars": float(song.get("difficulty", 1.0)),
 		"accuracy": acc, "score": _score, "max_combo": _max_combo, "total_notes": _total_judgments, "hidden": _hidden,
 		"holds_completed": int(_counts["hold"]), "genre": song.get("genre", ""),
-		"hits": hits, "misses": int(_counts["miss"]), "failed": _failed,
+		"hits": hits, "misses": int(_counts["miss"]), "failed": _failed, "mirror": bool(mods.get("mirror", false)),
 		"ranked": bool(mods.get("ranked", true)), "no_fail": bool(mods.get("no_fail", false)), "speed": _speed,
 	}
 	# Autoplay and part-song runs are showcase runs: scored on screen, never saved.
@@ -992,10 +1021,22 @@ func _show_results(summary: Dictionary, acc: float) -> void:
 			vsum += (o - mean) * (o - mean)
 		var ur := sqrt(vsum / _offsets.size()) * 10000.0
 		timing = "      AVG %+d ms  ·  UR %.0f" % [roundi(mean * 1000.0), ur]
+		_offset_hint_ms = roundi(mean * 1000.0) if (not _auto and _offsets.size() >= 20) else 0
 	var holds_txt := "   ·   HOLDS %d/%d" % [_counts["hold"], _counts["hold_total"]] if int(_counts["hold_total"]) > 0 else ""
 	var counts := UI.label("PERFECT %d   ·   GREAT %d   ·   OK %d   ·   MISS %d%s%s" % [_counts["perfect"], _counts["great"], _counts["ok"], _counts["miss"], holds_txt, timing], 15, P.STEEL)
 	counts.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	v.add_child(counts)
+	if absi(_offset_hint_ms) >= 6:
+		# Consistently early/late: one tap moves the global audio offset by the average.
+		var fix := UI.button("You hit %d ms %s on average. Tap to shift offset by %+d ms" % [absi(_offset_hint_ms), "late" if _offset_hint_ms > 0 else "early", _offset_hint_ms], 14, P.GOLD)
+		fix.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+		var delta_ms := _offset_hint_ms
+		fix.pressed.connect(func() -> void:
+			var nv := clampi(Settings.offset_ms() + delta_ms, -300, 300)
+			Settings.set_value("audio/offset_ms", nv)
+			fix.text = "Audio offset is now %+d ms (Settings > Audio & Sync)" % nv
+			fix.disabled = true)
+		v.add_child(fix)
 
 	var rank_panel := PanelContainer.new()
 	rank_panel.add_theme_stylebox_override("panel", UI.glass_box(14, 0.6, 0.15))

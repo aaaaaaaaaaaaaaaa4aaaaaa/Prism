@@ -46,6 +46,10 @@ func _initialize() -> void:
 	await process_frame
 	test_dev_autoplay()
 	test_popular_hub()
+	await process_frame   # let earlier test screens free before timing scans
+	await process_frame
+	test_library_perf()
+	test_overhaul()
 	print("\nPrism tests: %d passed, %d failed" % [passed, failed])
 	quit(1 if failed > 0 else 0)
 
@@ -635,3 +639,133 @@ func test_popular_hub() -> void:
 	check(int(ex[1].get("rank_extreme", 0)) == 2 and int(ex[1].get("rank_popular", 0)) == 2, "a song can rank in both lists")
 	hub.queue_free()
 	DirAccess.remove_absolute(path)
+
+
+func test_library_perf() -> void:
+	group("library: lazy notes + index cache")
+	var lib = root.get_node("SongLibrary")
+	var dirs: Array = []
+	for i in 60:
+		var d := "user://beatmaps/zz_bench_%02d" % i
+		DirAccess.make_dir_recursive_absolute(d)
+		var notes := []
+		for k in 2000:
+			notes.append({"time_ms": 1000 + k * 90, "x": k % 3, "y": (k / 3) % 3})
+		var f := FileAccess.open(d + "/map.json", FileAccess.WRITE)
+		f.store_string(JSON.stringify({"title": "Bench %d" % i, "artist": "B", "version": "Hard", "bpm": 180, "difficulty": 5.0, "notes": notes}))
+		f.close()
+		FileAccess.open(d + "/audio.ogg", FileAccess.WRITE).store_buffer(PackedByteArray([0]))
+		dirs.append(d)
+	DirAccess.remove_absolute(lib.INDEX_CACHE)
+	lib.set("_index", {})
+	var t0 := Time.get_ticks_usec()
+	lib.scan()
+	var cold := (Time.get_ticks_usec() - t0) / 1000.0
+	t0 = Time.get_ticks_usec()
+	lib.scan()
+	var warm := (Time.get_ticks_usec() - t0) / 1000.0
+	print("    scan of %d maps: cold %.0f ms, cached %.0f ms" % [lib.songs.size(), cold, warm])
+	check(warm < cold * 0.5, "cached scan is much faster (%.0f ms vs %.0f ms)" % [warm, cold])
+	var bench: Dictionary = {}
+	for sng in lib.songs:
+		if String(sng["id"]) == "zz_bench_07":
+			bench = sng
+	check(not bench.is_empty() and not bench.has("notes"), "library keeps metadata only (no note arrays)")
+	check(int(bench.get("note_count", 0)) == 2000 and typeof(bench["note_count"]) == TYPE_INT, "note count kept as an int from the cache")
+	check(int(bench["duration_ms"]) == 1000 + 1999 * 90 + 2000, "duration from the last note")
+	var notes: Array = lib.ensure_notes(bench)
+	check(notes.size() == 2000 and float(notes[1]["t"]) > float(notes[0]["t"]), "notes load on demand when played")
+	lib.drop_notes(bench)
+	check(not bench.has("notes"), "notes freed after play")
+	# Editing a map invalidates its cache entry.
+	var f2 := FileAccess.open(dirs[3] + "/map.json", FileAccess.WRITE)
+	f2.store_string(JSON.stringify({"title": "Bench Edited", "artist": "B", "version": "Hard", "notes": [{"time_ms": 500, "x": 1, "y": 1}]}))
+	f2.close()
+	lib.scan()
+	var edited := ""
+	for sng in lib.songs:
+		if String(sng["id"]) == "zz_bench_03":
+			edited = String(sng["title"])
+	check(edited == "Bench Edited", "edited map re-read (%s)" % edited)
+	for d in dirs:
+		for fn in DirAccess.get_files_at(d):
+			DirAccess.remove_absolute(d + "/" + fn)
+		DirAccess.remove_absolute(d)
+	lib.scan()
+	check(not (lib.get("_index") as Dictionary).has(dirs[0]), "deleted maps leave the cache")
+
+
+func test_overhaul() -> void:
+	group("QoL + more of everything")
+	# Settings rev 4: custom note / cursor skins keep pointing at "Custom Image".
+	var path := "user://test_settings_rev4.cfg"
+	var oc := ConfigFile.new()
+	oc.set_value("meta", "settings_rev", 3)
+	oc.set_value("skin", "note_style", 7)
+	oc.set_value("skin", "cursor_style", 6)
+	oc.save(path)
+	var sm = SettingsScript.new()
+	sm.path = path
+	sm.load_settings()
+	check(int(sm.get_value("skin/note_style")) == SettingsScript.NOTE_CUSTOM, "custom note skin kept after new styles")
+	check(int(sm.get_value("skin/cursor_style")) == SettingsScript.CURSOR_CUSTOM, "custom cursor kept after new styles")
+	check(SettingsScript.NOTE_STYLES[SettingsScript.NOTE_CUSTOM] == "Custom Image" and SettingsScript.CURSOR_STYLES[SettingsScript.CURSOR_CUSTOM] == "Custom Image", "custom index matches the list")
+	for theme in SettingsScript.COLOR_THEMES:
+		check(sm.apply_theme(theme), "theme %s applies" % theme)
+	sm.apply_theme("Ocean")
+	check(String(sm.get_value("skin/note_color")) == "#3DA5FF", "theme sets note colour")
+	for pn in SettingsScript.BUILTIN_PRESETS:
+		for k in SettingsScript.BUILTIN_PRESETS[pn]:
+			check(SettingsScript.DEFAULTS.has(k), "preset %s key %s exists" % [pn, k])
+	sm.free()
+	DirAccess.remove_absolute(path)
+	# Achievements: every check has a definition and the new ones fire.
+	var ppath := "user://test_profiles_more.json"
+	for f in [ppath, ppath + ".bak", ppath + ".tmp"]:
+		DirAccess.remove_absolute(f)
+	var pm = ProfileScript.new()
+	pm.path = ppath
+	pm.load_data()
+	var run := _run("insane_map", 0.97, 0)
+	run["version"] = "Insane"
+	run["stars"] = 7.2
+	run["mirror"] = true
+	run["speed"] = 1.5
+	var got: Array = pm.record_run(run)["unlocked"]
+	for nm in ["Insanity", "Beyond Limits", "Hypergiant", "Looking Glass", "Overclocked"]:
+		check(nm in got, "unlocked %s" % nm)
+	check(ProfileScript.ACHIEVEMENTS.size() >= 34, "34+ achievements (%d)" % ProfileScript.ACHIEVEMENTS.size())
+	pm.free()
+	for f in [ppath, ppath + ".bak", ppath + ".tmp"]:
+		DirAccess.remove_absolute(f)
+	# Cover thumbnails are small squares.
+	var img := Image.create(640, 360, false, Image.FORMAT_RGB8)
+	img.fill(Color.ORANGE)
+	img.save_jpg("user://thumb_test.jpg")
+	var th: Texture2D = Skins.thumbnail("user://thumb_test.jpg", 128)
+	check(th != null and th.get_width() == 128 and th.get_height() == 128, "cover thumbnail is a 128 px square")
+	check(Skins.thumbnail("user://thumb_test.jpg", 128) == th, "thumbnail cached")
+	DirAccess.remove_absolute("user://thumb_test.jpg")
+	# Skip intro: a map whose first note is 9 s in.
+	var lib = root.get_node("SongLibrary")
+	var song: Dictionary = lib.read_song("res://beatmaps/starter_track_hard")
+	song["audio_path"] = ""
+	var shifted: Array = []
+	for n in song["notes"]:
+		var nn: Dictionary = n.duplicate()
+		nn["t"] = float(nn["t"]) + 8.0
+		shifted.append(nn)
+	song["notes"] = shifted
+	var game = load("res://scenes/game.tscn").instantiate()
+	game.song = song
+	game.mods = {"ranked": false, "speed": 1.0}
+	root.add_child(game)
+	for i in 300:
+		game._process(1.0 / 60.0)
+	var first_t: float = float(shifted[0]["t"])
+	check(game._can_skip(game._song_time()), "SKIP INTRO offered before a long intro")
+	game._skip_intro()
+	var after: float = game._song_time()
+	check(absf((first_t - after) - 2.0) < 0.1, "skip lands 2 s before the first note (%.2f s left)" % (first_t - after))
+	check(not game._can_skip(game._song_time()), "skip hidden afterwards")
+	game.queue_free()
